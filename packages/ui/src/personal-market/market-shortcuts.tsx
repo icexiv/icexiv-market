@@ -14,7 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '../tabs'
 import { toastError } from '../toast'
 import { useErrorToast } from '../use-error-toast'
 import { PersonalMarketDialog } from './dialog'
-import { FavoriteColorDot, FavoriteGroupForm, FavoriteStar, ItemFavoriteSplitButton, newFavoriteGroupId, saveFavoriteChange } from './favorite-controls'
+import { FavoriteGroupForm, FavoriteStar, ItemFavoriteSplitButton, newFavoriteGroupId, saveFavoriteChange } from './favorite-controls'
 import { changePersonalMarket, favoriteGroupIds, favoriteGroups, personalMarket, personalMarketReadable } from './store'
 
 function ShortcutLink(props: { itemId: number; trailing?: JSX.Element }) {
@@ -184,7 +184,6 @@ function FavoritesPanel(props: { cache: HomeMarketListCache; compact?: boolean; 
                       class={`inline-flex h-full min-w-0 cursor-pointer items-center gap-1.5 rounded px-2 text-xs font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${id === DEFAULT_FAVORITE_GROUP ? '' : 'pr-1'}`}
                       on:keydown={event => { if (event.key === 'Tab') event.stopPropagation() }}
                     >
-                      <FavoriteColorDot color={group().color} />
                       <span class="truncate" title={group().name}>{group().name}</span>
                       <span class="shrink-0 text-xs tabular-nums text-muted-foreground">
                         {group().itemIds.length}<span class="sr-only"> 件物品</span>
@@ -237,7 +236,7 @@ function FavoritesPanel(props: { cache: HomeMarketListCache; compact?: boolean; 
         title={editor() === 'new' ? '新建收藏分组' : editor() === 'delete' ? '删除收藏分组' : '编辑收藏分组'}
         description={editor() === 'delete'
           ? `删除「${editing()?.name ?? ''}」？仅在此分组的物品会移到「${favoriteGroups()[DEFAULT_FAVORITE_GROUP]!.name}」。`
-          : '分组名称和色标会显示在首页收藏标签上。'}
+           : '分组名称会显示在首页收藏标签上。'}
       >
         <Show when={editor() !== 'delete'} fallback={
           <div class="flex justify-end gap-2">

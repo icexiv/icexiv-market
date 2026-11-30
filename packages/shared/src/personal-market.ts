@@ -1,19 +1,17 @@
 export const DEFAULT_FAVORITE_GROUP = 'default'
-const DEFAULT_FAVORITE_DETAILS: FavoriteGroupDetails = { name: '未分组', color: null }
+const DEFAULT_FAVORITE_DETAILS = { name: '未分组', color: null }
 export const RECENT_ITEMS_PER_PAGE = 5
 export const RECENT_ITEM_LIMITS = [5, 20, 50, 100] as const
 export type RecentItemLimit = (typeof RECENT_ITEM_LIMITS)[number]
 export const DEFAULT_RECENT_ITEM_LIMIT: RecentItemLimit = 20
 export const FAVORITE_GROUP_NAME_LIMIT = 32
-export const FAVORITE_COLORS = ['teal', 'blue', 'violet', 'rose', 'amber'] as const
-
-export type FavoriteColor = (typeof FAVORITE_COLORS)[number]
 export interface FavoriteGroup {
   name: string
-  color: FavoriteColor | null
+  /** Compatibility field so older clients can still load snapshots and backups. */
+  color: null
   itemIds: number[]
 }
-export type FavoriteGroupDetails = Pick<FavoriteGroup, 'name' | 'color'>
+export type FavoriteGroupDetails = Pick<FavoriteGroup, 'name'>
 export interface RecentItem {
   itemId: number
   visitedAt: number
@@ -50,13 +48,9 @@ function isGroupId(id: string) {
   return id === DEFAULT_FAVORITE_GROUP || /^grp_[a-z0-9-]{1,64}$/.test(id)
 }
 
-function isColor(value: unknown): value is FavoriteGroup['color'] {
-  return value === null || FAVORITE_COLORS.some(color => color === value)
-}
-
 function cleanGroupDetails(value: Record<string, unknown>): FavoriteGroupDetails | null {
   const name = typeof value.name === 'string' ? value.name.trim() : ''
-  return name && name.length <= FAVORITE_GROUP_NAME_LIMIT && isColor(value.color) ? { name, color: value.color } : null
+  return name && name.length <= FAVORITE_GROUP_NAME_LIMIT ? { name } : null
 }
 
 function isRecentItemLimit(value: unknown): value is RecentItemLimit {
@@ -95,7 +89,7 @@ export function parsePersonalMarket(json: string): PersonalMarketData {
     }
     const details = cleanGroupDetails(group)
     if (!details) throw invalid()
-    groups[id] = { ...details, itemIds: [...new Set<number>(group.itemIds)] }
+    groups[id] = { ...details, color: null, itemIds: [...new Set<number>(group.itemIds)] }
   }
   const defaultGroup = groups[DEFAULT_FAVORITE_GROUP]
   if (!defaultGroup) throw invalid()
@@ -182,7 +176,7 @@ export function updatePersonalMarket(data: PersonalMarketData, change: PersonalM
   if (change.type === 'create-group') {
     const details = cleanGroupDetails(change.details)
     if (groupId === DEFAULT_FAVORITE_GROUP || group || !details) throw new Error('无法新建分组，请检查分组名称')
-    groups[groupId] = { ...details, itemIds: [] }
+    groups[groupId] = { ...details, color: null, itemIds: [] }
     if (isMarketItemId(change.itemId)) assignFavorite(groups, groupId, change.itemId)
   } else {
     if (!group) throw new Error('该分组已不存在，请刷新后重试')

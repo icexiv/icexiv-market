@@ -12,12 +12,12 @@ describe('personal market data', () => {
   test('creating a group with a favorite moves it out of default and allows other custom memberships', () => {
     const state = apply(
       { type: 'set-favorite', groupId: DEFAULT, itemId: 8, saved: true },
-      { type: 'create-group', groupId: 'grp_materials', details: { name: '材料', color: 'teal' }, itemId: 8 },
+      { type: 'create-group', groupId: 'grp_materials', details: { name: '材料' }, itemId: 8 },
       { type: 'set-favorite', groupId: 'grp_materials', itemId: 8, saved: true },
-      { type: 'create-group', groupId: 'grp_other', details: { name: '其他', color: null }, itemId: 8 },
-      { type: 'edit-group', groupId: 'grp_materials', details: { name: ' 生产材料 ', color: 'blue' } },
+      { type: 'create-group', groupId: 'grp_other', details: { name: '其他' }, itemId: 8 },
+      { type: 'edit-group', groupId: 'grp_materials', details: { name: ' 生产材料 ' } },
     )
-    expect(state.favorites.groups.grp_materials).toEqual({ name: '生产材料', color: 'blue', itemIds: [8] })
+    expect(state.favorites.groups.grp_materials).toEqual({ name: '生产材料', color: null, itemIds: [8] })
     expect(state.favorites.groups[DEFAULT]!.itemIds).toEqual([])
     const next = updatePersonalMarket(state, { type: 'set-favorite', groupId: 'grp_materials', itemId: 8, saved: false })
     expect(next.favorites.groups.grp_other!.itemIds).toEqual([8])
@@ -27,16 +27,16 @@ describe('personal market data', () => {
 
   test('deleting a group rescues only items that are not in another group', () => {
     const state = apply(
-      { type: 'create-group', groupId: 'grp_source', details: { name: '来源', color: null }, itemId: 8 },
+      { type: 'create-group', groupId: 'grp_source', details: { name: '来源' }, itemId: 8 },
       { type: 'set-favorite', groupId: 'grp_source', itemId: 9, saved: true },
-      { type: 'create-group', groupId: 'grp_other', details: { name: '其他', color: 'rose' }, itemId: 8 },
+      { type: 'create-group', groupId: 'grp_other', details: { name: '其他' }, itemId: 8 },
       { type: 'delete-group', groupId: 'grp_source' },
     )
     expect(Object.keys(state.favorites.groups)).toEqual([DEFAULT, 'grp_other'])
     expect(state.favorites.groups[DEFAULT]!.itemIds).toEqual([9])
     expect(state.favorites.groups.grp_other!.itemIds).toEqual([8])
     expect(() => updatePersonalMarket(state, { type: 'delete-group', groupId: DEFAULT })).toThrow()
-    expect(() => updatePersonalMarket(state, { type: 'edit-group', groupId: DEFAULT, details: { name: '染剂', color: 'rose' } })).toThrow()
+    expect(() => updatePersonalMarket(state, { type: 'edit-group', groupId: DEFAULT, details: { name: '染剂' } })).toThrow()
     expect(() => updatePersonalMarket(state, { type: 'set-favorite', groupId: 'grp_source', itemId: 42, saved: true })).toThrow()
   })
 
@@ -46,9 +46,9 @@ describe('personal market data', () => {
     expect(updatePersonalMarket(defaultOnly, { type: 'toggle-quick-favorite', itemId: 8 })).toEqual(emptyPersonalMarket())
     const state = apply(
       { type: 'toggle-quick-favorite', itemId: 8 },
-      { type: 'create-group', groupId: 'grp_custom', details: { name: '染剂', color: null }, itemId: 8 },
+      { type: 'create-group', groupId: 'grp_custom', details: { name: '染剂' }, itemId: 8 },
       { type: 'set-favorite', groupId: 'grp_custom', itemId: 9, saved: true },
-      { type: 'create-group', groupId: 'grp_other', details: { name: '其他', color: null } },
+      { type: 'create-group', groupId: 'grp_other', details: { name: '其他' } },
       { type: 'set-favorite', groupId: 'grp_other', itemId: 8, saved: true },
       { type: 'record-visit', itemId: 8, visitedAt: 100 },
     )
@@ -63,13 +63,17 @@ describe('personal market data', () => {
     expect(updatePersonalMarket(oneCustom, { type: 'toggle-quick-favorite', itemId: 8 })).toEqual(removed)
   })
 
-  test('normalizes old snapshots with an edited default and duplicate custom memberships', () => {
+  test('drops legacy colors without losing groups or items and normalizes the default group', () => {
     const data = emptyPersonalMarket()
-    data.favorites.groups[DEFAULT] = { name: '旧名称', color: 'teal', itemIds: [1, 2] }
-    data.favorites.groups.grp_dye = { name: '染剂', color: 'rose', itemIds: [2, 3] }
-    const parsed = parsePersonalMarket(JSON.stringify(data))
+    const parsed = parsePersonalMarket(JSON.stringify({
+      ...data,
+      favorites: { groups: {
+        [DEFAULT]: { name: '旧名称', color: 'teal', itemIds: [1, 2] },
+        grp_dye: { name: '染剂', color: 'rose', itemIds: [2, 3] },
+      } },
+    }))
     expect(parsed.favorites.groups[DEFAULT]).toEqual({ name: '未分组', color: null, itemIds: [1] })
-    expect(parsed.favorites.groups.grp_dye).toEqual(data.favorites.groups.grp_dye)
+    expect(parsed.favorites.groups.grp_dye).toEqual({ name: '染剂', color: null, itemIds: [2, 3] })
   })
 
   test('records a bounded, deduplicated recency list and clears it without changing favorites', () => {

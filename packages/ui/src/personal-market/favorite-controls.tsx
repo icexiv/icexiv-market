@@ -1,9 +1,8 @@
 import { createMemo, createSignal, For, Show } from 'solid-js'
 import { DropdownMenu } from '@kobalte/core/dropdown-menu'
-import { RadioGroup } from '@kobalte/core/radio-group'
 import {
-  cn, DEFAULT_FAVORITE_GROUP, FAVORITE_COLORS, FAVORITE_GROUP_NAME_LIMIT,
-  type FavoriteColor, type FavoriteGroupDetails, type PersonalMarketChange,
+  cn, DEFAULT_FAVORITE_GROUP, FAVORITE_GROUP_NAME_LIMIT,
+  type FavoriteGroupDetails, type PersonalMarketChange,
 } from '@xiv-market/shared'
 import { Button, buttonVariants } from '../button'
 import { Input } from '../input'
@@ -11,18 +10,7 @@ import { toastError } from '../toast'
 import { PersonalMarketDialog } from './dialog'
 import { changePersonalMarket, favoriteGroupIds, favoriteGroups } from './store'
 
-const COLOR_NAME: Record<FavoriteColor, string> = {
-  teal: '青绿', blue: '蓝色', violet: '紫色', rose: '玫红', amber: '琥珀',
-}
-const COLOR_DOT: Record<FavoriteColor, string> = {
-  teal: 'bg-teal-600', blue: 'bg-blue-600', violet: 'bg-violet-600', rose: 'bg-rose-600', amber: 'bg-amber-500',
-}
-
 const customGroupIds = () => favoriteGroupIds().filter(id => id !== DEFAULT_FAVORITE_GROUP)
-
-export function FavoriteColorDot(props: { color: FavoriteColor | null }) {
-  return <Show when={props.color}>{color => <span class={`size-2 shrink-0 rounded-full ${COLOR_DOT[color()]}`} aria-hidden="true" />}</Show>
-}
 
 export function FavoriteStar(props: { filled?: boolean; class?: string }) {
   return <svg class={props.class} viewBox="0 0 24 24" fill={props.filled ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -52,31 +40,15 @@ export function FavoriteGroupForm(props: {
   submitLabel: string
 }) {
   const [name, setName] = createSignal(props.initial?.name ?? '')
-  const [color, setColor] = createSignal<FavoriteColor | null>(props.initial?.color ?? null)
   return (
     <form class="space-y-4" onSubmit={event => {
       event.preventDefault()
-      if (name().trim()) props.onSubmit({ name: name().trim(), color: color() })
+      if (name().trim()) props.onSubmit({ name: name().trim() })
     }}>
       <label class="block space-y-1.5 text-sm">
         <span class="font-medium">分组名称</span>
         <Input value={name()} onInput={event => setName(event.currentTarget.value)} maxlength={FAVORITE_GROUP_NAME_LIMIT} required placeholder="例如：生产材料" />
       </label>
-      <RadioGroup value={color() ?? 'none'} onChange={value => setColor(FAVORITE_COLORS.find(key => key === value) ?? null)}>
-        <RadioGroup.Label class="mb-1.5 block text-sm font-medium">色标</RadioGroup.Label>
-        <div class="flex flex-wrap gap-1.5">
-          <For each={[null, ...FAVORITE_COLORS]}>{key =>
-            <RadioGroup.Item value={key ?? 'none'} class="relative">
-              <RadioGroup.ItemInput />
-              <RadioGroup.ItemLabel
-                class="flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-sm text-muted-foreground hover:bg-accent data-[checked]:border-foreground/50 data-[checked]:bg-accent data-[checked]:font-medium data-[checked]:text-foreground data-[focus-visible]:ring-2 data-[focus-visible]:ring-ring"
-              >
-                <FavoriteColorDot color={key} />{key ? COLOR_NAME[key] : '无色'}
-              </RadioGroup.ItemLabel>
-            </RadioGroup.Item>
-          }</For>
-        </div>
-      </RadioGroup>
       <div class="flex justify-end gap-2">
         <Button variant="outline" onClick={props.onCancel}>取消</Button>
         <Button type="submit" disabled={!name().trim()}>{props.submitLabel}</Button>
@@ -166,7 +138,6 @@ export function ItemFavoriteSplitButton(props: {
                       <svg class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>
                     </DropdownMenu.ItemIndicator>
                   </span>
-                  <FavoriteColorDot color={group().color} />
                   <DropdownMenu.ItemLabel class="min-w-0 truncate">{group().name}</DropdownMenu.ItemLabel>
                 </DropdownMenu.CheckboxItem>
               )
