@@ -1,13 +1,13 @@
 import { createEffect, createMemo, createSignal, onCleanup, For, Show } from 'solid-js'
 import { useNavigate, useSearchParams } from '@solidjs/router'
 import {
-  fetchAggregatedData,
+  fetchAggregatedData, filterRegionAggregates,
   createQueryResource,
   matchedData,
   getAllItems,
   itemsStatus,
   loadItems,
-  selectedRegion, worldDirectory, getItemIconUrl,
+  selectedRegion, dataCenters, worldDirectory, getItemIconUrl,
   type AggregatedItemData,
 } from '@xiv-market/shared'
 import { Button } from '../button'
@@ -568,8 +568,11 @@ export default function MateriaPage() {
       return map
     }
   )
-  const aggMap = () =>
-    matchedData(agg.res(), (q) => q.region === selectedRegion())
+  const aggMap = createMemo(() => {
+    const region = selectedRegion()
+    const items = matchedData(agg.res(), (q) => q.region === region)
+    return items && filterRegionAggregates(items, region, dataCenters)
+  })
 
   // 错误落点：无数据 → 下方错误屏；有数据（点刷新失败）→ toast
   useErrorToast(agg.error, () => aggMap() !== undefined, agg.refetch)

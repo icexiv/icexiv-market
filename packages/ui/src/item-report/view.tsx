@@ -99,6 +99,24 @@ function DistributionLegend(props: {
   )
 }
 
+function ItemSourceLinks(props: { itemId: number; itemName: string; compact?: boolean }) {
+  const links = () => [
+    { name: '灰机wiki', label: '在灰机wiki查看', image: 'huiji.webp', href: `https://ff14.huijiwiki.com/wiki/${encodeURIComponent('物品:' + props.itemName)}` },
+    { name: 'Garland Tools', label: '在 Garland Tools 查看', image: 'garland.webp', href: `https://garlandtools.cn/db/#item/${props.itemId}` },
+    { name: 'IceXIV DB', label: '在 IceXIV DB 查看', image: 'icexivdb.png', href: `https://db.icexiv.top/items/${props.itemId}.html` },
+    ...(isFishItem(props.itemId) ? [{ name: '鱼糕', label: '在鱼糕查看', image: 'fishcake.webp', href: `https://fish.ffmomola.com/ng/#/wiki/fish/${props.itemId}` }] : []),
+  ]
+  return <For each={links()}>{link => (
+    <Tooltip>
+      <TooltipTrigger as="a" href={link.href} target="_blank" rel="noopener noreferrer" aria-label={link.label}
+        class={`flex shrink-0 items-center justify-center overflow-hidden rounded-md opacity-70 transition-opacity hover:bg-accent/80 hover:opacity-100 ${props.compact ? 'size-6' : 'size-7'}`}>
+        <img src={`${baseUrl()}${link.image}`} alt="" class={props.compact ? 'size-3.5' : 'size-4'} draggable="false" />
+      </TooltipTrigger>
+      <TooltipPortal><TooltipContent>{link.name}</TooltipContent></TooltipPortal>
+    </Tooltip>
+  )}</For>
+}
+
 export interface ItemReportViewProps {
   itemId: number
   item: ItemInfo
@@ -112,7 +130,9 @@ export interface ItemReportViewProps {
   animateCharts?: boolean
   sticky?: boolean
   backLink?: JSX.Element
+  itemActions?: () => JSX.Element
   actions?: (compact: boolean) => JSX.Element
+  refreshAction?: () => JSX.Element
 }
 
 /** Shared live report. All data and acquisition states arrive through props. */
@@ -120,6 +140,7 @@ export function ItemReportView(props: ItemReportViewProps) {
   const directory = () => props.directory
   const itemId = () => String(props.itemId)
   const scope = () => props.scope
+  const hasItemActions = () => Boolean(props.itemActions)
   const [activeTab, setActiveTab] = createSignal('listings')
   const [historyChartTab, setHistoryChartTab] = createSignal('line')
   const [copyFeedback, setCopyFeedback] = createSignal('')
@@ -299,7 +320,7 @@ export function ItemReportView(props: ItemReportViewProps) {
       {/* 两态切换：点击整个区域即翻到另一品质 */}
       <ButtonPrimitive
         type="button"
-        class="inline-flex cursor-pointer items-center rounded-md border border-input bg-background p-0.5 text-xs font-medium"
+        class={`inline-flex cursor-pointer items-center rounded-md border border-input bg-background p-0.5 text-xs font-medium ${hasItemActions() ? 'h-8 hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset' : ''}`}
         aria-label="切换 NQ/HQ 品质筛选"
         title="切换 NQ/HQ 品质筛选"
         onClick={() => handleQualityChange(qualityFilter() === 'hq' ? 'nq' : 'hq')}
@@ -346,6 +367,40 @@ export function ItemReportView(props: ItemReportViewProps) {
     }, 2000)
   }
 
+  const itemTitle = () => (
+    <h1 class={`min-w-0 truncate font-semibold tracking-tight transition-[font-size] duration-300 ${isScrolled()
+      ? `text-base ${hasItemActions() ? 'max-[440px]:col-start-3 max-[440px]:row-start-1' : ''}`
+      : 'text-xl sm:text-2xl'}`}
+      title={hasItemActions() ? props.item.name : undefined}>
+      {props.item.name}
+    </h1>
+  )
+
+  const copyName = () => (
+    <>
+      <Tooltip open={Boolean(copyFeedback()) || copyTooltipOpen()} onOpenChange={setCopyTooltipOpen}>
+        <TooltipTrigger type="button" onClick={handleCopyName} aria-label={copyFeedback() || '复制名称'}
+          class={`flex shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/80 hover:text-accent-foreground ${isScrolled() ? 'size-6' : 'size-7'}`}>
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round" class={isScrolled() ? 'size-3.5' : 'size-4'} aria-hidden="true">
+            <Show when={copied()} fallback={<>
+              <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+              <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+            </>}>
+              <path d="m5 12 4 4L19 6" />
+            </Show>
+          </svg>
+        </TooltipTrigger>
+        <TooltipPortal><TooltipContent>{copyFeedback() || '复制名称'}</TooltipContent></TooltipPortal>
+      </Tooltip>
+      <span role="status" class="sr-only">{copyFeedback()}</span>
+    </>
+  )
+
+  const scopeAction = () => props.actions
+    ? props.actions(isScrolled())
+    : <span class="text-xs text-muted-foreground">{scope()}</span>
+
   return (
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8" data-item-report data-quality={qualityFilter()}>
       {/* Sentinel: Intersection Observer 监听此元素是否离开视口 */}
@@ -354,8 +409,13 @@ export function ItemReportView(props: ItemReportViewProps) {
       {/* Sticky Header */}
       <div
         class={
-          (props.sticky ? 'sticky top-14 z-40 ' : '') + '-mx-4 px-4 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8 flex items-center gap-2 sm:gap-3 transition-all duration-300 ' +
-          (isScrolled() ? 'h-14 py-2 bg-background/80 backdrop-blur-md shadow-sm' : 'h-20 py-3 mb-6 sm:py-4 sm:mb-8')
+          (props.sticky ? 'sticky top-14 z-40 ' : '') +
+          '-mx-4 items-center gap-x-2 px-4 transition-[height,background-color,box-shadow,backdrop-filter] duration-300 sm:-mx-6 sm:gap-x-3 sm:px-6 lg:-mx-8 lg:px-8 ' +
+          (hasItemActions()
+            ? 'grid grid-cols-[auto_auto_minmax(0,1fr)_auto] gap-y-1.5 md:flex '
+            : 'flex ') +
+          (isScrolled() ? `h-14 bg-background/80 py-2 shadow-sm backdrop-blur-md ${hasItemActions() ? 'max-[440px]:h-auto max-[440px]:py-1.5' : ''}` :
+            `mb-6 py-3 sm:mb-8 sm:py-4 ${hasItemActions() ? 'min-h-20 md:h-20' : 'h-20'}`)
         }
       >
         {/* 返回按钮 */}
@@ -370,173 +430,75 @@ export function ItemReportView(props: ItemReportViewProps) {
           }
         />
 
-        {/* 物品信息 */}
-        <div class="min-w-0 flex-1">
-          {/* 第一行：名称 + 操作按钮（移动端）/ 名称 + 按钮 + ScopeSelect（桌面端） */}
-          <div class="flex items-center gap-1 sm:gap-2">
-            <h1
-              class={
-                'font-semibold tracking-tight truncate transition-all duration-300 ' +
-                (isScrolled() ? 'text-base' : 'text-xl sm:text-2xl')
-              }
-            >
-              {props.item.name}
-            </h1>
-
-            {/* 操作按钮组 */}
-            <div class="flex items-center gap-0.5 flex-shrink-0">
-              {/* 复制按钮 */}
-              <Tooltip open={Boolean(copyFeedback()) || copyTooltipOpen()} onOpenChange={setCopyTooltipOpen}>
-                <TooltipTrigger
-                  type="button"
-                  onClick={handleCopyName}
-                  class={
-                    'rounded-md hover:bg-accent/80 hover:text-accent-foreground transition-all duration-200 flex items-center justify-center text-muted-foreground ' +
-                    (isScrolled() ? 'h-6 w-6' : 'h-7 w-7')
-                  }
-                  aria-label={copyFeedback() || '复制名称'}
-                >
-                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class={isScrolled() ? 'h-3.5 w-3.5' : 'h-4 w-4'} aria-hidden="true">
-                    <Show when={copied()} fallback={<>
-                      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
-                      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-                    </>}>
-                      <path d="m5 12 4 4L19 6" />
-                    </Show>
-                  </svg>
-                </TooltipTrigger>
-                <TooltipPortal>
-                  <TooltipContent>{copyFeedback() || '复制名称'}</TooltipContent>
-                </TooltipPortal>
-              </Tooltip>
-              <span role="status" class="sr-only">{copyFeedback()}</span>
-
-              {/* 灰机wiki */}
-              <Tooltip>
-                <TooltipTrigger
-                  as="a"
-                  href={`https://ff14.huijiwiki.com/wiki/${encodeURIComponent('物品:' + props.item.name)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class={
-                    'rounded-md hover:bg-accent/80 hover:opacity-100 opacity-70 transition-all duration-200 flex items-center justify-center overflow-hidden ' +
-                    (isScrolled() ? 'h-6 w-6' : 'h-7 w-7')
-                  }
-                  aria-label="在灰机wiki查看"
-                >
-                  <img src={`${baseUrl()}huiji.webp`} alt="灰机wiki" class={isScrolled() ? 'h-3.5 w-3.5' : 'h-4 w-4'} draggable="false" />
-                </TooltipTrigger>
-                <TooltipPortal>
-                  <TooltipContent>在灰机wiki查看</TooltipContent>
-                </TooltipPortal>
-              </Tooltip>
-
-              {/* Garland Tools */}
-              <Tooltip>
-                <TooltipTrigger
-                  as="a"
-                  href={`https://garlandtools.cn/db/#item/${itemId()}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class={
-                    'rounded-md hover:bg-accent/80 hover:opacity-100 opacity-70 transition-all duration-200 flex items-center justify-center overflow-hidden ' +
-                    (isScrolled() ? 'h-6 w-6' : 'h-7 w-7')
-                  }
-                  aria-label="在 Garland Tools 查看"
-                >
-                  <img src={`${baseUrl()}garland.webp`} alt="Garland Tools" class={isScrolled() ? 'h-3.5 w-3.5' : 'h-4 w-4'} draggable="false" />
-                </TooltipTrigger>
-                <TooltipPortal>
-                  <TooltipContent>在 Garland Tools 查看</TooltipContent>
-                </TooltipPortal>
-              </Tooltip>
-
-              {/* IceXIV DB */}
-              <Tooltip>
-                <TooltipTrigger
-                  as="a"
-                  href={`https://db.icexiv.top/items/${itemId()}.html`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class={
-                    'rounded-md hover:bg-accent/80 hover:opacity-100 opacity-70 transition-all duration-200 flex items-center justify-center overflow-hidden ' +
-                    (isScrolled() ? 'h-6 w-6' : 'h-7 w-7')
-                  }
-                  aria-label="在 IceXIV DB 查看"
-                >
-                  <img src={`${baseUrl()}icexivdb.png`} alt="IceXIV DB" class={isScrolled() ? 'h-3.5 w-3.5' : 'h-4 w-4'} draggable="false" />
-                </TooltipTrigger>
-                <TooltipPortal>
-                  <TooltipContent>在 IceXIV DB 查看</TooltipContent>
-                </TooltipPortal>
-              </Tooltip>
-
-              {/* 鱼糕：只有水产品才有 */}
-              <Show when={isFishItem(props.itemId)}>
-                <Tooltip>
-                  <TooltipTrigger
-                    as="a"
-                    href={`https://fish.ffmomola.com/ng/#/wiki/fish/${itemId()}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class={
-                      'rounded-md hover:bg-accent/80 hover:opacity-100 opacity-70 transition-all duration-200 flex items-center justify-center overflow-hidden ' +
-                      (isScrolled() ? 'h-6 w-6' : 'h-7 w-7')
-                    }
-                    aria-label="在鱼糕查看"
-                  >
-                    <img src={`${baseUrl()}fishcake.webp`} alt="鱼糕" class={isScrolled() ? 'h-3.5 w-3.5' : 'h-4 w-4'} draggable="false" />
-                  </TooltipTrigger>
-                  <TooltipPortal>
-                    <TooltipContent>在鱼糕查看</TooltipContent>
-                  </TooltipPortal>
-                </Tooltip>
-              </Show>
+        <Show when={hasItemActions()} fallback={
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-1 sm:gap-2">
+              {itemTitle()}
+              <div class="flex shrink-0 items-center gap-0.5">
+                {copyName()}
+                <ItemSourceLinks itemId={props.itemId} itemName={props.item.name} compact={isScrolled()} />
+              </div>
+              <div class="min-w-2 flex-1 sm:min-w-4" />
+              <div class={`hidden shrink-0 transition-all duration-300 sm:block ${isScrolled() ? 'w-0 opacity-0' : 'opacity-100'}`}>
+                <Show when={stats()?.lastUploadTime}>{updated =>
+                  <p class="text-sm whitespace-nowrap text-muted-foreground">更新于 {formatTime(updated())}</p>
+                }</Show>
+              </div>
+              <div class="hidden shrink-0 items-center gap-1.5 sm:flex">
+                {qualityToggle()}
+                {scopeAction()}
+                {props.refreshAction?.()}
+              </div>
             </div>
-
-            <div class="flex-1 min-w-2 sm:min-w-4" />
-
-            {/* 更新时间 - 桌面端 */}
-            <div
-              class={
-                'hidden sm:block flex-shrink-0 transition-all duration-300 ' +
-                (isScrolled() ? 'opacity-0 w-0' : 'opacity-100')
-              }
+            <div class={`flex items-center gap-2 overflow-hidden transition-all duration-300 ${isScrolled() ? 'h-0 opacity-0' : 'mt-1 h-5'}`}
+              inert={isScrolled()}
             >
-              <Show when={stats()?.lastUploadTime}>
-                <p class="text-sm text-muted-foreground whitespace-nowrap">
-                  更新于 {formatTime(stats()?.lastUploadTime ?? 0)}
-                </p>
-              </Show>
-            </div>
-
-            {/* 数据范围选择器 + 品质筛选 + 刷新按钮 - 桌面端 */}
-            <div class="hidden sm:flex items-center gap-1.5 flex-shrink-0">
-              {qualityToggle()}
-              <Show when={props.actions} fallback={<span class="text-xs text-muted-foreground">{scope()}</span>}>
-                {props.actions?.(isScrolled())}
-              </Show>
+              <span class="text-sm text-muted-foreground">#{itemId()}</span>
+              <div class="flex-1" />
+              <div class="flex items-center gap-1.5 sm:hidden">
+                {qualityToggle()}
+                {scopeAction()}
+              </div>
             </div>
           </div>
-
-          {/* 第二行：ID（移动端）/ ID + ScopeSelect（桌面端） */}
-          <div
-            class={
-              'flex items-center gap-2 transition-all duration-300 overflow-hidden ' +
-              (isScrolled() ? 'h-0 opacity-0 mt-0' : 'h-5 opacity-100 mt-1')
-            }
-          >
-            <span class="text-sm text-muted-foreground">#{itemId()}</span>
-            <div class="flex-1" />
-            {/* 移动端 ScopeSelect + 品质筛选 + 刷新按钮 */}
-            <div class="sm:hidden flex items-center gap-1.5">
-              {qualityToggle()}
-              <Show when={props.actions} fallback={<span class="text-xs text-muted-foreground">{scope()}</span>}>
-                {props.actions?.(isScrolled())}
-              </Show>
+        }>
+          <div class={`col-start-3 row-start-1 min-w-0 md:flex-1 ${isScrolled() ? 'max-[440px]:contents' : 'col-span-2'}`}>
+            <div class={`flex min-w-0 items-center gap-1 sm:gap-1.5 ${isScrolled() ? 'max-[440px]:contents' : ''}`}>
+              {itemTitle()}
+              <div class={`flex shrink-0 items-center gap-1 ${isScrolled() ? 'max-[440px]:col-span-full max-[440px]:row-start-2 max-[440px]:justify-end' : ''}`}>
+                {copyName()}
+                <Show when={isScrolled()}>
+                  <div class="flex shrink-0 items-center" role="group" aria-label="物品资料链接">
+                    <ItemSourceLinks itemId={props.itemId} itemName={props.item.name} compact />
+                  </div>
+                </Show>
+                {props.itemActions?.()}
+              </div>
             </div>
+            <Show when={!isScrolled()}>
+              <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                <span class="shrink-0 tabular-nums">#{itemId()}</span>
+                <Show when={stats()?.lastUploadTime}>{updated =>
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span class="min-w-0 truncate">更新于 {formatTime(updated())}</span>
+                  </>
+                }</Show>
+                <div class="flex shrink-0 items-center gap-0.5" role="group" aria-label="物品资料链接">
+                  <ItemSourceLinks itemId={props.itemId} itemName={props.item.name} compact />
+                </div>
+              </div>
+            </Show>
           </div>
-        </div>
+          {/* 窄屏将行情操作放到物品信息下方，桌面则保持右对齐。 */}
+          <div class={`ml-auto flex min-w-0 shrink-0 items-center gap-2 ${isScrolled() ? 'col-start-4 row-start-1' : 'col-span-full row-start-2'}`}>
+            <div class={`${isScrolled() ? 'hidden md:flex' : 'flex'} min-w-0 items-center gap-1.5 md:gap-2`}>
+              {scopeAction()}
+              {qualityToggle()}
+            </div>
+            {props.refreshAction?.()}
+          </div>
+        </Show>
       </div>
 
       <Show

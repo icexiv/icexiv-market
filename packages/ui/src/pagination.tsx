@@ -1,20 +1,36 @@
 import { For, Show, createMemo } from "solid-js"
-import { cn } from "@xiv-market/shared"
+import { cn, cva } from "@xiv-market/shared"
 import { Button } from "./button"
+
+const paginationCell = cva("shrink-0 tabular-nums", {
+  variants: {
+    density: {
+      default: "h-9 min-w-9",
+      compact: "h-7 min-w-7",
+    },
+  },
+  defaultVariants: { density: "default" },
+})
 
 export function Pagination(props: {
   page: number
   totalPages: number
   onChange: (page: number) => void
   class?: string
+  density?: "default" | "compact"
+  label?: string
 }) {
   const canPrev = () => props.page > 1
   const canNext = () => props.page < props.totalPages
+  const compact = () => props.density === "compact"
+  const size = () => compact() ? "xs" : "sm"
+  const cell = () => paginationCell({ density: props.density })
+  const arrow = () => cn(cell(), "cursor-pointer px-0!", compact() ? "w-7" : "w-9")
 
   const pages = createMemo(() => {
     const total = props.totalPages
     const current = props.page
-    const delta = 2
+    const delta = compact() ? 1 : 2
     const range: (number | "ellipsis")[] = []
     const left = Math.max(2, current - delta)
     const right = Math.min(total - 1, current + delta)
@@ -29,11 +45,12 @@ export function Pagination(props: {
   })
 
   return (
-    <nav class={cn("flex items-center justify-center gap-1 overflow-x-auto max-w-full py-1", props.class)} aria-label="分页">
+    <nav class={cn("flex max-w-full items-center justify-center-safe gap-1 overflow-x-auto", compact() ? "py-0.5" : "py-1", props.class)}
+      aria-label={props.label ?? "分页"}>
       <Button
         variant="outline"
-        size="sm"
-        class="h-9 w-9 p-0 shrink-0"
+        size={size()}
+        class={arrow()}
         disabled={!canPrev()}
         onClick={() => props.onChange(props.page - 1)}
         aria-label="上一页"
@@ -45,7 +62,7 @@ export function Pagination(props: {
           <Show
             when={p !== "ellipsis"}
             fallback={
-              <span class="flex size-9 items-center justify-center text-muted-foreground shrink-0" aria-hidden="true">
+              <span class={cn(cell(), "flex items-center justify-center text-muted-foreground")} aria-hidden="true">
                 <svg xmlns="http://www.w3.org/2000/svg" class="size-4" viewBox="0 0 24 24" aria-hidden="true">
                   <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
                     <circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /><circle cx="5" cy="12" r="1" />
@@ -56,8 +73,8 @@ export function Pagination(props: {
           >
             <Button
               variant={p === props.page ? "default" : "outline"}
-              size="sm"
-              class="min-w-[2.25rem] h-9 px-3 shrink-0"
+              size={size()}
+              class={cn(cell(), "cursor-pointer")}
               onClick={() => props.onChange(p as number)}
               aria-current={p === props.page ? "page" : undefined}
             >
@@ -68,8 +85,8 @@ export function Pagination(props: {
       </For>
       <Button
         variant="outline"
-        size="sm"
-        class="h-9 w-9 p-0 shrink-0"
+        size={size()}
+        class={arrow()}
         disabled={!canNext()}
         onClick={() => props.onChange(props.page + 1)}
         aria-label="下一页"

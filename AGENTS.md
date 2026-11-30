@@ -39,6 +39,7 @@ packages/
 │   ├── src/api.ts       # Universalis API 客户端
 │   ├── src/market-normalize.ts # 纯行情归一化，网页与外部报表共用
 │   ├── src/item-report.ts # 外部 JSON 契约、归一化和 NQ/HQ 统计
+│   ├── src/personal-market.ts # 收藏与最近浏览共用的本地备份格式、校验和更新操作
 │   ├── src/world-directory.ts # 每份报表独立的服务器索引与范围过滤
 │   ├── src/items.ts     # 物品数据加载/查询
 │   ├── src/region.ts    # 区域/服务器全局状态
@@ -51,6 +52,7 @@ packages/
     │                    # 如 button、select、empty-state、refresh-button、world-badge、scope-select
     ├── src/layout/      # 布局组件（Navbar）
     ├── src/item-report/ # 网页与截图唯一的报表 View、图表及截图适配
+    ├── src/personal-market/ # 网页本地快照、收藏、最近浏览及备份
     ├── src/debug/       # 浏览器性能计时适配
     ├── src/pages/       # 共享页面（Home、Materia、ItemDetail、Settings、Debug）
     └── src/index.ts     # 统一导出
@@ -107,6 +109,8 @@ app/
 物品报表统一由 `ItemReportView` 展示。网页 controller 取数，截图入口接收 `window.__XIV_MARKET_REPORT__` JSON；不要重新添加截图专用统计卡或图表。View 及子组件使用 props 传入物品、行情和 `WorldDirectory`，不得通过修改模块全局 store 为截图供数。`showDetails` 只控制明细显示，不改变统计和品质筛选。
 
 通过 `quality` / `onQualityChange` 传入显式品质。截图默认 HQ，不可 HQ 的物品固定 NQ；显式品质不能因缺货而回退到另一品质。挂单、历史和图表必须按同一品质过滤，不能依据是否同时存在 NQ/HQ 挂单决定是否过滤。网页 URL 同时保留 scope 和 quality。
+
+收藏分组按稳定 ID 存为字典，组内直接存 `itemIds`，同组去重。「未分组」不可编辑，不出现在分组选择菜单，只收纳不属于任何自定义分组的收藏；同一物品可收藏到多个自定义分组，首页 Tab 每次查看一个分组。收藏与最近浏览共用一个带 `schemaVersion` 的浏览器快照和 JSON 备份，网页通过独立操作更新字段，不直接写 `localStorage`。收藏 Tab 中的移除立即保存，但暂留当前行供恢复，切换分组或刷新清除暂留行。只有网页详情 controller 记录访问；截图及共享报表不访问个人数据。首页收藏与行情表共享 `market-list.tsx` 的展示和区域归一化，并按区域和物品 ID 共享 30 秒内存行情缓存。只查询各自当前页，手动刷新跳过该页缓存，成功后同步两处。最近浏览不请求行情。
 
 ### 复用方式
 

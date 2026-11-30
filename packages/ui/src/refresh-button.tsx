@@ -6,20 +6,23 @@ import { Button } from './button'
 
 export function RefreshButton(props: {
   loading?: boolean
+  disabled?: boolean
   onClick: () => void
   class?: string
+  variant?: 'outline' | 'ghost'
+  label?: string
 }) {
-  const [, rest] = splitProps(props, ['class', 'loading', 'onClick'])
+  const [, rest] = splitProps(props, ['class', 'loading', 'disabled', 'onClick', 'variant', 'label'])
 
   return (
     <Button
-      variant="outline"
+      variant={props.variant ?? 'outline'}
       size="icon"
       class={cn('size-8', props.class)}
-      disabled={props.loading}
+      disabled={props.loading || props.disabled}
       onClick={() => props.onClick()}
-      aria-label="刷新数据"
-      title="刷新数据"
+      aria-label={props.label ?? '刷新数据'}
+      title={props.label ?? '刷新数据'}
       {...rest}
     >
       <svg

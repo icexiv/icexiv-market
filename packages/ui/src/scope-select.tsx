@@ -37,6 +37,7 @@ export function ScopeSelect(props: {
   region: string
   class?: string
 }) {
+  let leftSelect = false
   const regionDataCenters = createMemo(() => dataCenters.filter((dc) => dc.region === props.region))
 
   const options = createMemo<ScopeOptionItem[]>(() => {
@@ -58,6 +59,9 @@ export function ScopeSelect(props: {
 
   return (
     <Select<ScopeOptionItem>
+      class="min-w-0"
+      modal={false}
+      onOpenChange={open => { if (open) leftSelect = false }}
       options={options()}
       optionValue="value"
       optionTextValue="label"
@@ -72,13 +76,16 @@ export function ScopeSelect(props: {
         </SelectItem>
       )}
     >
-      <SelectTrigger size="sm" class={props.class}>
+      <SelectTrigger size="sm" aria-label="行情范围" title={getLabel(props.value)} class={props.class}>
         <SelectValue<ScopeOptionItem>>
           {(state) => state.selectedOption()?.label ?? getLabel(props.value)}
         </SelectValue>
       </SelectTrigger>
       <SelectPortal>
-        <SelectContent />
+        <SelectContent
+          onInteractOutside={() => { leftSelect = true }}
+          onCloseAutoFocus={event => { if (leftSelect) event.preventDefault() }}
+        />
       </SelectPortal>
     </Select>
   )

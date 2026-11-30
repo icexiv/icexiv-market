@@ -8,6 +8,7 @@ import { EmptyState } from '../empty-state'
 import { PageHeader } from '../page-header'
 import { Separator } from '../separator'
 import { Skeleton } from '../skeleton'
+import { PersonalMarketSettings } from '../personal-market/settings-card'
 
 declare const __GIT_COMMIT__: string
 declare const __BUILD_DATE__: string
@@ -26,10 +27,11 @@ export default function Settings() {
 
       <PageHeader
         title="设置"
-        description="网站与数据版本信息"
+        description="管理本地数据，查看网站与数据版本。"
       />
 
       <div class="space-y-6">
+        <PersonalMarketSettings />
         <Card>
           <CardHeader>
             <CardTitle>网站版本</CardTitle>

@@ -1,14 +1,16 @@
-import { createEffect, createMemo, on, onCleanup } from 'solid-js'
+import { createEffect, createMemo, on, onCleanup, Show } from 'solid-js'
 import { A, useParams, useSearchParams } from '@solidjs/router'
 import {
   fetchMarketData, fetchHistoryData, createQueryResource, matchedData,
   selectedRegion, worldsReady, worldsLoadFailed, worldDirectory, getItemInfo, getItemName,
-  parseMarketQuality,
+  isMarketItemId, parseMarketQuality,
 } from '@xiv-market/shared'
 import { ItemReportView } from '../item-report/view'
 import { ScopeSelect } from '../scope-select'
 import { RefreshButton } from '../refresh-button'
 import { useErrorToast } from '../use-error-toast'
+import { ItemFavoriteSplitButton } from '../personal-market/favorite-controls'
+import { changePersonalMarket } from '../personal-market/store'
 
 /** Web controller: routing, acquisition and refresh policy stay outside the view. */
 export default function ItemDetail() {
@@ -36,6 +38,22 @@ export default function ItemDetail() {
     ? matchedData(market.res(), q => q.scope === scope() && q.id === itemId()) : undefined
   const historyMatched = () => resolved()
     ? matchedData(history.res(), q => q.scope === scope() && q.id === itemId()) : undefined
+  const knownItemId = createMemo(() => {
+    const id = Number(itemId())
+    if (!/^\d+$/.test(itemId()) || !isMarketItemId(id)) return undefined
+    return getItemInfo(id) || marketMatched()?.[id] ? id : undefined
+  })
+  let recordedRoute: string | undefined
+  createEffect(on([itemId, knownItemId], ([routeId, id]) => {
+    if (recordedRoute !== routeId) recordedRoute = undefined
+    if (!id || recordedRoute === routeId) return
+    recordedRoute = routeId
+    try {
+      changePersonalMarket({ type: 'record-visit', itemId: id, visitedAt: Date.now() })
+    } catch {
+      // A blocked or unreadable local store must not interrupt the market report.
+    }
+  }))
   useErrorToast(market.error, () => marketMatched() !== undefined, market.refetch)
   useErrorToast(history.error, () => historyMatched() !== undefined, history.refetch)
   const item = createMemo(() => getItemInfo(Number(itemId())) ?? {
@@ -69,12 +87,23 @@ export default function ItemDetail() {
           </svg>
         </A>
       }
-      actions={compact => <>
-        <ScopeSelect value={scope()} onChange={changeScope} region={selectedRegion()} />
-        <RefreshButton loading={market.loading() || history.loading()}
+      itemActions={() => (
+        <Show when={knownItemId()} keyed>{id =>
+          <ItemFavoriteSplitButton itemId={id} name={item().name} class="h-8" />
+        }</Show>
+      )}
+      refreshAction={() => (
+        <RefreshButton variant="ghost" label="刷新行情" loading={market.loading() || history.loading()}
           onClick={() => { market.refetch(); history.refetch() }}
-          class={compact ? 'size-6' : 'size-7'} />
-      </>}
+          class="size-8! cursor-pointer text-muted-foreground hover:text-foreground focus-visible:ring-inset" />
+      )}
+      actions={() => (
+        <div class="flex min-w-0 items-center gap-1.5">
+          <span class="hidden text-xs whitespace-nowrap text-muted-foreground md:inline" aria-hidden="true">范围</span>
+          <ScopeSelect value={scope()} onChange={changeScope} region={selectedRegion()}
+            class="max-w-26 cursor-pointer gap-1! px-2! shadow-none! hover:bg-accent focus-visible:ring-2! min-[380px]:max-w-34 md:max-w-none md:gap-2! md:px-3! [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate" />
+        </div>
+      )}
     />
   )
 }
