@@ -139,7 +139,7 @@ export default function Debug() {
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
       <PageHeader title="网络诊断" description="从当前浏览器测量数据源速度，查看本次访问的请求 Profile。" actions={<A href="/settings" class={buttonVariants({ variant: 'outline', size: 'sm' })}>返回设置</A>} />
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <StatCard title="当前物品数据源"><div class="text-xl font-semibold">{loadedItemsSource()?.label ?? '加载中 / 未就绪'}</div><p class="text-xs text-muted-foreground mt-1">TOS 优先，2 秒后启用备用源</p></StatCard>
+        <StatCard title="当前物品数据源"><div class="text-xl font-semibold">{loadedItemsSource()?.label ?? '加载中 / 未就绪'}</div><p class="text-xs text-muted-foreground mt-1">运行时从 IceXIV CDN /data 拉取</p></StatCard>
         <StatCard title="首次内容绘制 FCP"><div class="text-xl font-semibold tabular-nums">{ms(snapshot().fcp)}</div><p class="text-xs text-muted-foreground mt-1">当前文档，不随路由切换重置</p></StatCard>
         <StatCard title="DOM 就绪"><div class="text-xl font-semibold tabular-nums">{ms(snapshot().domReady)}</div><p class="text-xs text-muted-foreground mt-1">文档加载完成 {ms(snapshot().load)}</p></StatCard>
         <StatCard title="主线程长任务"><div class="text-xl font-semibold">{longTasksSupported ? `${busy().count} 次` : '浏览器不支持'}</div><p class="text-xs text-muted-foreground mt-1">{longTasksSupported ? `累计 ${ms(busy().total)} · 最长 ${ms(busy().longest)}` : '可继续查看请求计时'}</p></StatCard>
@@ -158,10 +158,10 @@ export default function Debug() {
               <div class="flex flex-wrap gap-2">
                 <Button disabled={probe.loading()} onClick={() => start(endpoints().filter(endpoint => endpoint.group === 'directory'))}>测试基础接口</Button>
                 <Button variant="outline" disabled={probe.loading() || !validItem()} onClick={() => start(endpoints().filter(endpoint => endpoint.group === 'market'))}>测试行情接口</Button>
-                <Button variant="outline" disabled={probe.loading()} onClick={() => start(endpoints().filter(endpoint => endpoint.group === 'items'))}>比较两个物品数据源</Button>
+                <Button variant="outline" disabled={probe.loading()} onClick={() => start(endpoints().filter(endpoint => endpoint.group === 'items'))}>测试物品数据源</Button>
                 <Show when={probe.loading()}><Button variant="secondary" onClick={() => controller?.abort()}>停止测速</Button></Show>
               </div>
-              <p class="text-xs text-muted-foreground">物品数据源比较会完整读取两份 JSON，合计约 {bytes(getItemsSize() * 2)} 解压后数据。正常缓存可能直接命中本地；绕过缓存会重新请求，但 CDN 缓存仍可能生效。基础接口测速直接请求网络，不使用应用的 localStorage 缓存。</p>
+              <p class="text-xs text-muted-foreground">物品数据源测速会完整读取 JSON（约 {bytes(getItemsSize() || undefined)} 解压后数据）。正常缓存可能直接命中本地；绕过缓存会重新请求，但 CDN 缓存仍可能生效。基础接口测速直接请求网络，不使用应用的 localStorage 缓存。</p>
               <Show when={probe.loading()}><p role="status" class="text-sm text-muted-foreground">正在测速…</p></Show>
               <Show when={completed() != null && !probe.loading()}><p role="status" class="text-sm text-muted-foreground">本轮已完成 {completed()} 项；失败原因见各接口。</p></Show>
               <Show when={probe.error()}><EmptyState variant="error" title="测速失败" description={probe.error() ?? undefined} /></Show>

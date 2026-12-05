@@ -119,7 +119,7 @@ export default function Settings() {
                   </p>
                 </div>
                 <div>
-                  <p class="text-sm text-muted-foreground mb-1">Commit 日期</p>
+                  <p class="text-sm text-muted-foreground mb-1">数据版本</p>
                   <p class="text-sm font-medium">{versionInfo()!.date || '-'}</p>
                 </div>
                 <div>
@@ -138,7 +138,7 @@ export default function Settings() {
           </CardContent>
         </Card>
         <Card>
-          <CardHeader><CardTitle>网络诊断</CardTitle><CardDescription>比较 TOS 与 GitHub Pages 数据源，测试行情接口，查看请求耗时与浏览器资源 Profile。</CardDescription></CardHeader>
+          <CardHeader><CardTitle>网络诊断</CardTitle><CardDescription>测试 IceXIV CDN 物品数据与行情接口，查看请求耗时与浏览器资源 Profile。</CardDescription></CardHeader>
           <CardContent><A href="/debug" class={buttonVariants({ variant: 'outline', size: 'sm' })}>打开网络诊断</A></CardContent>
         </Card>
       </div>

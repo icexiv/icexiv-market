@@ -14,17 +14,38 @@ export interface ItemsVersionInfo {
   itemCount: number
 }
 
-declare const __BUILD_COMMIT__: string
-declare const __BUILD_DATE__: string
-declare const __ITEMS_SOURCES__: readonly DataSource[]
-declare const __ITEMS_SHA256__: string
-declare const __ITEMS_SIZE__: number
+interface DataManifest {
+  source?: {
+    commit?: string
+    gameVersion?: string
+  }
+  files?: {
+    market?: {
+      path?: string
+      sha256?: string
+      bytes?: number
+      count?: number
+    }
+  }
+}
+
+export const CDN_ORIGIN = 'https://cdn.icexiv.top'
+export const ITEMS_MANIFEST_URL = `${CDN_ORIGIN}/data/manifest.json`
+export const ITEMS_PROFILE_URL = `${CDN_ORIGIN}/data/profiles/market.json`
+
+const ITEMS_SOURCES: readonly DataSource[] = [
+  { id: 'cdn', label: 'IceXIV CDN', url: ITEMS_PROFILE_URL },
+]
 
 type ItemsPayload = Record<string, { name: string; icon: number; canBeHq?: boolean }>
 
 let itemsCache = new Map<number, ItemInfo>()
 let itemsLoaded = false
 let itemCount = 0
+let itemsCommit = ''
+let itemsVersion = ''
+let itemsDigest = ''
+let itemsSize = 0
 let loadPromise: Promise<void> | null = null
 const [itemsRevision, setItemsRevision] = createSignal(0)
 
@@ -35,24 +56,44 @@ export const [itemsStatus, setItemsStatus] = createSignal<ItemsStatus>('loading'
 export const [loadedItemsSource, setLoadedItemsSource] = createSignal<DataSource | null>(null)
 
 export function getItemsSources(): readonly DataSource[] {
-  return __ITEMS_SOURCES__
+  return ITEMS_SOURCES
 }
 
 export function getItemsDigest(): string {
-  return __ITEMS_SHA256__
+  trackItems()
+  return itemsDigest
 }
 
 export function getItemsSize(): number {
-  return __ITEMS_SIZE__
+  trackItems()
+  return itemsSize
 }
 
 function trackItems() {
   itemsRevision()
 }
 
-async function fetchItems() {
-  return firstAvailable(getItemsSources(), async (source, signal) => {
-    const payload = await fetchJsonWithTimeout<ItemsPayload>(source.url, '物品数据请求失败', signal, { label: `物品数据 · ${source.label}`, sha256: getItemsDigest() })
+async function fetchManifest(): Promise<DataManifest | null> {
+  try {
+    return await fetchJsonWithTimeout<DataManifest>(
+      ITEMS_MANIFEST_URL,
+      '物品数据清单请求失败',
+      undefined,
+      { label: '物品数据清单', cache: 'no-cache' },
+    )
+  } catch {
+    return null
+  }
+}
+
+async function fetchItems(expectedSha256?: string) {
+  return firstAvailable(ITEMS_SOURCES, async (source, signal) => {
+    const payload = await fetchJsonWithTimeout<ItemsPayload>(
+      source.url,
+      '物品数据请求失败',
+      signal,
+      { label: `物品数据 · ${source.label}`, sha256: expectedSha256 || undefined },
+    )
     return normalizeItems(payload)
   })
 }
@@ -79,13 +120,20 @@ export async function loadItems(): Promise<void> {
   setItemsStatus('loading')
   loadPromise = (async () => {
     try {
-      const result = await fetchItems()
+      const manifest = await fetchManifest()
+      const marketMeta = manifest?.files?.market
+      const sha256 = typeof marketMeta?.sha256 === 'string' ? marketMeta.sha256 : ''
+      const result = await fetchItems(sha256 || undefined)
       itemsCache = result.data
       setLoadedItemsSource(result.source)
       itemCount = itemsCache.size
+      itemsCommit = manifest?.source?.commit?.slice(0, 12) ?? ''
+      itemsVersion = manifest?.source?.gameVersion ?? ''
+      itemsDigest = sha256
+      itemsSize = typeof marketMeta?.bytes === 'number' ? marketMeta.bytes : 0
       itemsLoaded = true
       setItemsStatus('ready')
-      console.log('[Items] Loaded %d items (commit: %s)', itemCount, __BUILD_COMMIT__)
+      console.log('[Items] Loaded %d items (commit: %s)', itemCount, itemsCommit || 'unknown')
     } catch (err) {
       // 失败时不标记 loaded，下次调用 loadItems() 可重试
       console.error('[Items] Failed to load: %s', err instanceof Error ? err.message : err)
@@ -104,8 +152,8 @@ export function getItemsVersionInfo(): ItemsVersionInfo | null {
   trackItems()
   if (!itemsLoaded) return null
   return {
-    commit: __BUILD_COMMIT__,
-    date: __BUILD_DATE__,
+    commit: itemsCommit,
+    date: itemsVersion,
     itemCount,
   }
 }
@@ -142,7 +190,7 @@ export function getIconUrl(iconId: number): string[] {
   const paddedFile = String(iconId).padStart(6, '0')
   // 首选自家 IceXIV DB 发布到 TOS CDN 的 webp，失败再退回公共图源
   return [
-    `https://cdn.icexiv.top/icons/${iconId}.webp`,
+    `${CDN_ORIGIN}/assets/icons/${iconId}.webp`,
     `https://xivapi.com/i/${paddedFolder}/${paddedFile}.png`,
     `https://www.garlandtools.org/files/icons/item/t/${iconId}.png`,
   ]

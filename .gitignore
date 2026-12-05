@@ -1,13 +1,9 @@
 /target
 /ops/universalis-proxy/target
-/data/*
-!/data/items-version.json
+/data/
 .env
 *.db*
 node_modules
 .direnv
 tmp_Item.csv
 .openchamber/
-
-# shadow
-/data/items.json

@@ -15,43 +15,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check-items:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Check items.json freshness
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          LOCAL_COMMIT=$(cat data/items-version.json | python3 -c "import sys,json; print(json.load(sys.stdin)['commit'])")
-          echo "Local items.json commit: $LOCAL_COMMIT"
-
-          REMOTE_COMMIT=$(curl --fail --silent --show-error \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            "https://api.github.com/repos/thewakingsands/ffxiv-datamining-cn/commits?path=Item.csv&per_page=1" | \
-            python3 -c "import sys,json; print(json.load(sys.stdin)[0]['sha'][:12])")
-          echo "Remote Item.csv latest commit: $REMOTE_COMMIT"
-
-          if [ "$LOCAL_COMMIT" != "$REMOTE_COMMIT" ]; then
-            echo ""
-            echo "ERROR: items.json is outdated!"
-            echo "  Local:  $LOCAL_COMMIT"
-            echo "  Remote: $REMOTE_COMMIT"
-            echo ""
-            echo "Please update and publish the item data, then commit its version and Shadow ref:"
-            echo "  bun run update-items"
-            echo "  shadow publish"
-            echo ""
-            exit 1
-          fi
-
-          echo "items.json is up to date."
-
   build:
-    needs: check-items
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -64,21 +28,6 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
-
-      - name: Setup Shadow
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        uses: ./.github/actions/setup-shadow
-
-      - name: Restore and publish items to TOS
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        env:
-          TOS_ACCESS_KEY: ${{ secrets.TOS_ACCESS_KEY }}
-          TOS_SECRET_KEY: ${{ secrets.TOS_SECRET_KEY }}
-          TOS_SECURITY_TOKEN: ${{ secrets.TOS_SECURITY_TOKEN }}
-        run: |
-          shadow restore
-          shadow publish
-          shadow check --remote
 
       - name: Check public item data access
         run: bun run scripts/check-items-access.ts

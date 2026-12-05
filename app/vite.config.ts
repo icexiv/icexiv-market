@@ -1,4 +1,3 @@
-import { readFileSync } from 'fs'
 import { fileURLToPath } from 'url'
 import { execSync } from 'child_process'
 import { defineConfig, loadEnv, type Plugin } from 'vite'
@@ -19,7 +18,6 @@ function getGitInfo() {
   }
 }
 
-const itemsSource = JSON.parse(readFileSync(new URL('./.generated/items-source.json', import.meta.url), 'utf-8'))
 const gitCommit = getGitInfo()
 const base = (process.env.BASE_URL || '/').replace(/\/?$/, '/')
 
@@ -51,14 +49,7 @@ export default defineConfig(({ mode }) => {
     },
     define: {
       'import.meta.env.VITE_SITE_TARGET': JSON.stringify(siteTarget),
-      __BUILD_COMMIT__: JSON.stringify(itemsSource.commit),
-      __BUILD_DATE__: JSON.stringify(itemsSource.date),
-      __ITEMS_SOURCES__: JSON.stringify([
-        { id: 'tos', label: 'TOS', url: itemsSource.url },
-        { id: 'github-pages', label: 'GitHub Pages', url: `${base}items/${itemsSource.sha256}.json` },
-      ]),
-      __ITEMS_SHA256__: JSON.stringify(itemsSource.sha256),
-      __ITEMS_SIZE__: JSON.stringify(itemsSource.size),
+      __BUILD_DATE__: JSON.stringify(gitCommit.date ? gitCommit.date.slice(0, 10) : ''),
       __GIT_COMMIT__: JSON.stringify(gitCommit.commit),
       __GIT_COMMIT_SUBJECT__: JSON.stringify(gitCommit.subject),
       __GIT_COMMIT_DATE__: JSON.stringify(gitCommit.date),
