@@ -2,7 +2,29 @@ import { createMemo, createSignal, For, Show, onMount, onCleanup } from 'solid-j
 import { formatGil, formatAxisGil } from './format'
 import { PROFILE_HEIGHT, rangeBins, profilePath, type PricePoint } from './profile'
 
-// 价格分布的迷你区间条：P25~P75 色带 + P50 中线 + 最低挂单圆点。
+const NPC_FEATHER_NORMAL = 'linear-gradient(to right, rgba(225, 29, 72, 0.14), transparent)'
+const NPC_FEATHER_NQ_REF = 'linear-gradient(to right, rgba(225, 29, 72, 0.08), transparent)'
+
+/**
+ * 计算区间条价格域；当 NPC 商店价在当前区间合理邻近范围（半跨度内）时一并纳入，
+ * 既让商店价略低于最低挂单时能清晰错开位置，又防止极端价差把分布波形压扁。
+ */
+export function computeStripDomain(lo: number, hi: number, npcPrice?: number | null): { lo: number; hi: number } {
+  const baseSpan = hi > lo ? hi - lo : Math.max(hi * 0.1, 1)
+  let adjLo = lo
+  let adjHi = hi
+  if (npcPrice != null && Number.isFinite(npcPrice) && npcPrice > 0) {
+    if (npcPrice >= lo - baseSpan * 0.5 && npcPrice <= hi + baseSpan * 0.5) {
+      adjLo = Math.min(adjLo, npcPrice)
+      adjHi = Math.max(adjHi, npcPrice)
+    }
+  }
+  const span = adjHi > adjLo ? adjHi - adjLo : Math.max(adjHi * 0.1, 1)
+  // 左端只留出圆点/游标余量：最低点紧贴条的最左边
+  return { lo: Math.max(0, adjLo - span * 0.02), hi: adjHi + span * 0.18 }
+}
+
+// 价格分布的迷你区间条：P25~P75 色带 + P50 中线 + 最低挂单圆点 + 可选 NPC 商店参考线。
 // 双条对比时由父级传入共享 domain，保证两条坐标对齐；单条时各自自适应。
 export function PriceRangeStrip(props: {
   min?: number
@@ -17,11 +39,13 @@ export function PriceRangeStrip(props: {
   saleP25?: number
   saleP50?: number
   saleP75?: number
-  /** 图例开关：hidden 里的系列不画（min / listing / sale / median） */
+  /** NPC 金币商店参考价 */
+  npcPrice?: number | null
+  /** HQ 行上的商店价仅作 NQ 参考时淡化显示 */
+  npcPriceIsNqRef?: boolean
+  /** 图例开关：hidden 里的系列不画（min / listing / sale / median / npc） */
   hidden?: ReadonlySet<string>
 }) {
-  const spanOf = (lo: number, hi: number) => (hi > lo ? hi - lo : Math.max(hi * 0.1, 1))
-
   const domain = createMemo(() => {
     if (props.domain) return props.domain
     // 成交区间可能落在挂单区间之外，一并纳入
@@ -29,12 +53,30 @@ export function PriceRangeStrip(props: {
     const highs = [props.p75, props.saleP75 ?? 0].filter((v) => v > 0)
     const lo = Math.min(...lows)
     const hi = Math.max(...highs)
-    const span = spanOf(lo, hi)
-    // 左端只留出圆点半径的余量：最低价就贴着条的最左边，留多了整段都是空的
-    return { lo: Math.max(0, lo - span * 0.015), hi: hi + span * 0.18 }
+    return computeStripDomain(lo, hi, props.npcPrice)
   })
   const pct = (v: number) =>
     Math.min(100, Math.max(0, ((v - domain().lo) / (domain().hi - domain().lo)) * 100))
+
+  const npcMarker = createMemo(() => {
+    const price = props.npcPrice
+    if (price == null || !Number.isFinite(price) || price <= 0 || props.hidden?.has('npc')) return null
+    const d = domain()
+    if (d.hi <= d.lo) return null
+    const overRight = price > d.hi
+    const rawPct = ((price - d.lo) / (d.hi - d.lo)) * 100
+    const leftPct = Math.min(99.5, Math.max(0.5, rawPct))
+    const isNqRef = Boolean(props.npcPriceIsNqRef)
+    return {
+      leftPct,
+      overRight,
+      title: `NPC 金币商店售价 ${formatGil(price)} Gil${isNqRef ? '（仅 NQ）' : ''}`,
+      borderClass: isNqRef ? 'border-rose-500/30' : 'border-rose-500/55',
+      featherBg: overRight ? 'none' : isNqRef ? NPC_FEATHER_NQ_REF : NPC_FEATHER_NORMAL,
+      topTriClass: isNqRef ? 'border-t-rose-500/45' : 'border-t-rose-500/75',
+      botTriClass: isNqRef ? 'border-b-rose-500/45' : 'border-b-rose-500/75',
+    }
+  })
 
   // 标签避让在像素空间进行：百分比阈值在窄条（移动端）下不足以容纳文字会相撞，
   // 在宽条下又会把标签无谓地钉到边缘。量出容器实际宽度后做最小位移去重叠
@@ -198,10 +240,31 @@ export function PriceRangeStrip(props: {
       </div>
       </Show>
       <div class="relative h-4 rounded-sm bg-muted/30">
+        {/* NPC 商店参考线（柔和右侧羽化在波形底层，1px 竖线与上下小游标与分布图保持一致） */}
+        <Show when={npcMarker()}>
+          {(marker) => (
+            <div
+              class="pointer-events-none absolute inset-y-0 z-0"
+              style={{ left: `${marker().leftPct}%` }}
+              title={marker().title}
+            >
+              <Show when={marker().featherBg !== 'none'}>
+                <div class="absolute inset-y-0 left-0 w-2.5" style={{ background: marker().featherBg }} />
+              </Show>
+              <div class={`absolute -top-0.5 -bottom-0.5 left-0 border-l ${marker().borderClass}`} />
+              <div
+                class={`absolute -top-[4px] left-0 h-0 w-0 -translate-x-1/2 border-x-[3px] border-t-[3.5px] border-x-transparent ${marker().topTriClass}`}
+              />
+              <div
+                class={`absolute -bottom-[4px] left-0 h-0 w-0 -translate-x-1/2 border-x-[3px] border-b-[3.5px] border-x-transparent ${marker().botTriClass}`}
+              />
+            </div>
+          )}
+        </Show>
         <svg
           viewBox={`0 0 100 ${PROFILE_HEIGHT}`}
           preserveAspectRatio="none"
-          class="absolute inset-0 h-full w-full"
+          class="relative z-10 h-full w-full"
           aria-hidden="true"
         >
           {/* 挂单 P25~P75 整块 */}
@@ -260,7 +323,7 @@ export function PriceRangeStrip(props: {
         {/* 最低挂单用点：统计卡里只比位置，不比长度 */}
         <Show when={props.min != null && props.min > 0 && !props.hidden?.has('min')}>
           <div
-            class="absolute top-1/2 size-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary ring-2 ring-card"
+            class="absolute top-1/2 z-20 size-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary ring-2 ring-card"
             style={{ left: `${pct(props.min!)}%` }}
             title={`最低挂单 ${formatGil(props.min!)} Gil`}
           />

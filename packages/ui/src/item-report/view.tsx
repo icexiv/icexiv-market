@@ -11,7 +11,7 @@ import { ItemIcon } from '../item-icon'
 import { RefreshButton } from '../refresh-button'
 import { WorldBadge } from '../world-badge'
 import { Tooltip, TooltipPortal, TooltipTrigger, TooltipContent } from '../tooltip'
-import { PriceRangeStrip } from './price-range-strip'
+import { computeStripDomain, PriceRangeStrip } from './price-range-strip'
 import { ListingTableSkeleton, ListingChartSkeleton, ChartErrorCard, ServerListingBarChart, ServerHistoryTrendChart, ServerHistoryScatterChart } from './charts'
 import { formatGil, formatDailySales, formatTime } from './format'
 
@@ -235,9 +235,7 @@ export function ItemReportView(props: ItemReportViewProps) {
     const highs = [nq.p75, hq.p75, series.nq.saleP75, series.hq.saleP75].filter((v) => v > 0)
     const lo = Math.min(...lows)
     const hi = Math.max(...highs)
-    const span = hi > lo ? hi - lo : Math.max(hi * 0.1, 1)
-    // 左端只留出圆点半径的余量：最低价就贴着条的最左侧
-    return { lo: Math.max(0, lo - span * 0.015), hi: hi + span * 0.18 }
+    return computeStripDomain(lo, hi, props.npcPrice)
   })
 
   // Explicit quality never falls back based on current stock. Without a quality
@@ -273,6 +271,8 @@ export function ItemReportView(props: ItemReportViewProps) {
       <QualityBadge hq={props.hq} class={props.class} />
     </Show>
   )
+
+  const npcPrice = () => props.npcPrice
 
   // 品质行：badge + 最低挂单 + 价格分布条，双品质时整行可点击选择
   const QualityRow = (props: {
@@ -326,6 +326,8 @@ export function ItemReportView(props: ItemReportViewProps) {
             saleP25={series().saleP25}
             saleP50={series().saleP50}
             saleP75={series().saleP75}
+            npcPrice={npcPrice()}
+            npcPriceIsNqRef={props.hq}
           />
         </div>
       </ButtonPrimitive>
@@ -581,7 +583,7 @@ export function ItemReportView(props: ItemReportViewProps) {
             {/* 标题与图例占满整卡宽度，右边缘与下方图表卡的图例对齐 */}
             <div class="flex items-center justify-between gap-3">
               <span class="px-2 text-xs font-medium text-muted-foreground">最低挂单 · 挂单与成交分布</span>
-              <DistributionLegend showMin={false} class="hidden shrink-0 items-center justify-end gap-x-3 text-[10px] text-muted-foreground sm:flex" />
+              <DistributionLegend showMin={false} npcPrice={props.npcPrice} class="hidden shrink-0 items-center justify-end gap-x-3 text-[10px] text-muted-foreground sm:flex" />
             </div>
             <div class="flex flex-col gap-5 sm:flex-row sm:items-center sm:gap-0 sm:divide-x sm:divide-border">
             {/* 最低挂单 + 价格分布：每个品质一行，双品质时整行可点击选择 */}
