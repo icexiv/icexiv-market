@@ -1,21 +1,33 @@
-import { createEffect, createMemo, on, onCleanup, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, on, onCleanup, Show } from 'solid-js'
 import { A, useParams, useSearchParams } from '@solidjs/router'
 import {
   fetchMarketData, fetchHistoryData, createQueryResource, matchedData,
   selectedRegion, worldsReady, worldsLoadFailed, worldDirectory, getItemInfo, getItemName,
-  isMarketItemId, parseMarketQuality,
+  isMarketItemId, parseMarketQuality, computeItemStats,
+  getItemRecipes, getItemProductUses, getItemSources, getItemNpcShopPrice,
 } from '@xiv-market/shared'
 import { ItemReportView } from '../item-report/view'
+import { ItemCraftingRelations, ItemSourceChips } from '../item-report/item-relations'
+import { createHomeMarketListCache, type HomeMarketListCache } from '../market-list'
 import { ScopeSelect } from '../scope-select'
 import { RefreshButton } from '../refresh-button'
 import { useErrorToast } from '../use-error-toast'
 import { ItemFavoriteSplitButton } from '../personal-market/favorite-controls'
 import { changePersonalMarket } from '../personal-market/store'
 
+// 在物品详情之间链式跳转时复用 30 秒聚合行情缓存，前进/后退无需重复拉取
+let sharedRelationsCache: HomeMarketListCache | undefined
+function getRelationsMarketCache(): HomeMarketListCache {
+  sharedRelationsCache ??= createHomeMarketListCache()
+  return sharedRelationsCache
+}
+
 /** Web controller: routing, acquisition and refresh policy stay outside the view. */
 export default function ItemDetail() {
   const params = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
+  const [relationsRefreshTick, setRelationsRefreshTick] = createSignal(0)
+  const relationsCache = getRelationsMarketCache()
   const itemId = () => params.id ?? ''
   const queryScope = () => typeof searchParams.scope === 'string' ? searchParams.scope.trim() : ''
   const scope = () => queryScope() || selectedRegion()
@@ -59,6 +71,19 @@ export default function ItemDetail() {
   const item = createMemo(() => getItemInfo(Number(itemId())) ?? {
     name: getItemName(Number(itemId())), icon: 0, canBeHq: true,
   })
+  const numericItemId = () => Number(itemId())
+  const itemSources = createMemo(() => getItemSources(numericItemId()))
+  const itemRecipes = createMemo(() => getItemRecipes(numericItemId()))
+  const itemUses = createMemo(() => getItemProductUses(numericItemId()))
+  const npcPrice = createMemo(() => getItemNpcShopPrice(numericItemId()))
+  const nqMarketMinPrice = createMemo(() => {
+    const data = marketMatched()?.[numericItemId()] ?? null
+    if (!data) return null
+    const rows = worldDirectory().filterRows(data.listings ?? [], scope())
+    const stats = computeItemStats(data, rows, item().canBeHq)
+    const min = stats?.nqMinListing?.pricePerUnit
+    return typeof min === 'number' && Number.isFinite(min) && min > 0 ? min : null
+  })
   const backHref = () => {
     const q = typeof searchParams.q === 'string' ? searchParams.q.trim() : ''
     return q ? `/?q=${encodeURIComponent(q)}` : '/'
@@ -66,14 +91,28 @@ export default function ItemDetail() {
 
   return (
     <ItemReportView
-      itemId={Number(itemId())}
+      itemId={numericItemId()}
       item={item()}
       scope={scope()}
       directory={worldDirectory()}
       quality={parseMarketQuality(searchParams.quality)}
       onQualityChange={quality => setSearchParams({ quality })}
+      npcPrice={npcPrice()}
+      beforeStats={() => (
+        <>
+          <ItemSourceChips itemId={numericItemId()} sources={itemSources()} marketMinPrice={nqMarketMinPrice()} />
+          <ItemCraftingRelations
+            itemId={numericItemId()}
+            scope={queryScope() || undefined}
+            recipes={itemRecipes()}
+            uses={itemUses()}
+            cache={relationsCache}
+            refreshTick={relationsRefreshTick()}
+          />
+        </>
+      )}
       market={{
-        data: marketMatched() === undefined ? undefined : marketMatched()![Number(itemId())] ?? null,
+        data: marketMatched() === undefined ? undefined : marketMatched()![numericItemId()] ?? null,
         loading: market.loading(), error: market.error(), retry: market.refetch,
       }}
       history={{ data: historyMatched(), loading: history.loading(), error: history.error(), retry: history.refetch }}
@@ -94,7 +133,7 @@ export default function ItemDetail() {
       )}
       refreshAction={() => (
         <RefreshButton variant="ghost" label="刷新行情" loading={market.loading() || history.loading()}
-          onClick={() => { market.refetch(); history.refetch() }}
+          onClick={() => { market.refetch(); history.refetch(); setRelationsRefreshTick((n) => n + 1) }}
           class="size-8! cursor-pointer text-muted-foreground hover:text-foreground focus-visible:ring-inset" />
       )}
       actions={() => (

@@ -308,8 +308,12 @@ export function ServerListingBarChart(props: {
   scope: string
   historyLoading: boolean
   historyError?: boolean
-  /** 图例开关：hidden 里的系列不画（min / listing / sale / median） */
+  /** 图例开关：hidden 里的系列不画（min / listing / sale / median / npc） */
   hidden?: ReadonlySet<string>
+  /** NPC 金币商店参考价：传入时在分布图上绘制贯通红色虚线 */
+  npcPrice?: number | null
+  /** 当前展示 HQ 但商店仅售 NQ 时标记为 NQ 参考线 */
+  npcPriceIsNqRef?: boolean
 }) {
   const { getChartGroupName, getChartGroupOrder, getChartGroupColor, computeStats, getDcNameByWorldName } = createChartHelpers(() => props.directory)
   const [hideOutliers, setHideOutliers] = createSignal(true)
@@ -332,15 +336,45 @@ export function ServerListingBarChart(props: {
     })
   }
 
-  // 图表列的像素宽度：决定 P25~P75 直方图用几个桶（每桶至少 ~8px，窄区间不再挤成噪点）
+  // 图表列的像素几何：用于 P25~P75 直方图桶数与贯通整张图的商店参考线定位
   const [chartWidth, setChartWidth] = createSignal(0)
+  const [chartColumnBox, setChartColumnBox] = createSignal<{ left: number; width: number; top: number; height: number } | null>(null)
+  let gridEl: HTMLDivElement | undefined
+  let topAxisEl: HTMLDivElement | undefined
+  let bottomAxisEl: HTMLDivElement | undefined
   let chartObserver: ResizeObserver | undefined
   onCleanup(() => chartObserver?.disconnect())
-  const measureChartColumn = (el: HTMLDivElement) => {
-    chartObserver?.disconnect()
-    chartObserver = new ResizeObserver((entries) => setChartWidth(entries[0].contentRect.width))
-    chartObserver.observe(el)
+
+  const syncChartColumnBox = () => {
+    if (!topAxisEl) return
+    const width = topAxisEl.offsetWidth
+    setChartWidth(width)
+    if (bottomAxisEl && width > 0) {
+      const top = topAxisEl.offsetTop + topAxisEl.offsetHeight
+      const height = Math.max(0, bottomAxisEl.offsetTop - top)
+      setChartColumnBox({ left: topAxisEl.offsetLeft, width, top, height })
+    }
   }
+
+  const reobserveChart = () => {
+    chartObserver?.disconnect()
+    chartObserver = new ResizeObserver(syncChartColumnBox)
+    if (gridEl) chartObserver.observe(gridEl)
+    if (topAxisEl) chartObserver.observe(topAxisEl)
+    if (bottomAxisEl) chartObserver.observe(bottomAxisEl)
+    syncChartColumnBox()
+  }
+
+  const bindGrid = (el: HTMLDivElement) => {
+    gridEl = el
+    reobserveChart()
+  }
+  const bindAxis = (position: 'top' | 'bottom', el: HTMLDivElement) => {
+    if (position === 'top') topAxisEl = el
+    else bottomAxisEl = el
+    reobserveChart()
+  }
+
   const binCountFor = (loPct: number, hiPct: number) => {
     const width = chartWidth()
     if (width <= 0) return PROFILE_BINS
@@ -526,6 +560,59 @@ export function ServerListingBarChart(props: {
     return kept
   })
 
+  const NPC_FEATHER_NORMAL = 'linear-gradient(to right, rgba(225, 29, 72, 0.11), transparent)'
+  const NPC_FEATHER_NQ_REF = 'linear-gradient(to right, rgba(225, 29, 72, 0.06), transparent)'
+
+  const npcLine = createMemo(() => {
+    const price = props.npcPrice
+    if (price == null || !Number.isFinite(price) || price <= 0 || props.hidden?.has('npc')) return null
+    const { scaleMin, scaleMax, fullMax } = serverData()
+    if (scaleMax <= scaleMin) return null
+    const overRight = fullMax > 0 && price > fullMax
+    const rawPct = overRight ? 100 : valuePct(price)
+    const pct = Math.min(99.5, Math.max(0.5, rawPct))
+    const isNqRef = Boolean(props.npcPriceIsNqRef)
+    const prefix = isNqRef ? '商店(NQ)' : '商店'
+    const label = `${prefix} ${formatAxisGil(price)}${overRight ? ' →' : ''}`
+
+    // 按实际像素宽度将标签居中对齐到游标，仅在会撞出图表左右边界时才最小位移收边
+    const width = chartWidth()
+    let labelStyle: Record<string, string>
+    if (width > 0) {
+      let estWidth = 8
+      for (const ch of label) estWidth += (ch.codePointAt(0) ?? 0) > 0x2e7f ? 10 : 6
+      const idealX = (pct / 100) * width
+      const clampedX = width <= estWidth ? width / 2 : Math.min(Math.max(idealX, estWidth / 2), width - estWidth / 2)
+      labelStyle = { left: `${clampedX}px`, transform: 'translateX(-50%)' }
+    } else {
+      labelStyle = {
+        left: `${pct}%`,
+        transform: pct <= 4 ? 'translateX(0)' : pct >= 96 ? 'translateX(-100%)' : 'translateX(-50%)',
+      }
+    }
+
+    return {
+      price,
+      pct,
+      overRight,
+      isNqRef,
+      label,
+      labelStyle,
+      title: `NPC 金币商店售价 ${formatGil(price)} Gil${isNqRef ? '（仅 NQ）' : ''}`,
+      borderClass: isNqRef ? 'border-rose-500/28' : 'border-rose-500/45',
+      featherBg: overRight ? 'none' : isNqRef ? NPC_FEATHER_NQ_REF : NPC_FEATHER_NORMAL,
+      labelClass: isNqRef ? 'text-rose-600/55' : 'text-rose-600/85',
+      topTriClass: isNqRef ? 'border-t-rose-500/45' : 'border-t-rose-500/70',
+      botTriClass: isNqRef ? 'border-b-rose-500/45' : 'border-b-rose-500/70',
+    }
+  })
+
+  createEffect(() => {
+    visibleRows().length
+    npcLine()
+    queueMicrotask(syncChartColumnBox)
+  })
+
   const legendGroups = createMemo(() => {
     const groups = Array.from(new Set(serverData().data.map((item) => getChartGroupName(props.scope, item.server))))
     return getChartGroupOrder(props.scope, groups)
@@ -564,12 +651,12 @@ export function ServerListingBarChart(props: {
 
   const Axis = (props: { position: 'top' | 'bottom' }) => (
     <div
-      ref={(el) => {
-        if (props.position === 'top') measureChartColumn(el)
-      }}
+      ref={(el) => bindAxis(props.position, el)}
       class={
-        'relative h-6 border-muted/60 ' +
-        (props.position === 'top' ? 'border-b mb-0.5' : 'border-t mt-0.5')
+        'relative z-10 border-muted/60 ' +
+        (props.position === 'top'
+          ? (npcLine() ? 'h-9 border-b mb-0.5' : 'h-6 border-b mb-0.5')
+          : 'h-6 border-t mt-0.5')
       }
       aria-hidden="true"
     >
@@ -605,6 +692,42 @@ export function ServerListingBarChart(props: {
           )
         }}
       </For>
+      <Show when={npcLine()}>
+        {(line) => (
+          <>
+            <Show
+              when={props.position === 'top'}
+              fallback={
+                <span
+                  class={
+                    'pointer-events-none absolute top-0 -translate-x-1/2 border-x-[3.5px] border-b-[5px] border-x-transparent ' +
+                    line().botTriClass
+                  }
+                  style={{ left: `${line().pct}%` }}
+                />
+              }
+            >
+              <span
+                class={
+                  'absolute top-0.5 text-[10px] font-medium leading-none tabular-nums whitespace-nowrap ' +
+                  line().labelClass
+                }
+                style={line().labelStyle}
+                title={line().title}
+              >
+                {line().label}
+              </span>
+              <span
+                class={
+                  'pointer-events-none absolute bottom-0 -translate-x-1/2 border-x-[3.5px] border-t-[5px] border-x-transparent ' +
+                  line().topTriClass
+                }
+                style={{ left: `${line().pct}%` }}
+              />
+            </Show>
+          </>
+        )}
+      </Show>
     </div>
   )
 
@@ -688,7 +811,33 @@ export function ServerListingBarChart(props: {
 
       {/* 统一 grid：表头和数据在同一个 grid 中，列宽全局一致 */}
       <div class="overflow-x-auto -mx-4 px-4 sm:-mx-6 sm:px-6">
-        <div class="grid grid-cols-[minmax(4.5rem,auto)_minmax(4.5rem,auto)_max-content_auto_max-content_minmax(3.5rem,auto)_minmax(12rem,1fr)_minmax(3.5rem,auto)_minmax(5.5rem,auto)_minmax(5rem,auto)] gap-x-2 sm:gap-x-3 gap-y-1 text-xs px-0.5 min-w-[790px]">
+        <div
+          ref={bindGrid}
+          data-layout-ready={!npcLine() || chartColumnBox() ? 'true' : 'false'}
+          class="relative grid grid-cols-[minmax(4.5rem,auto)_minmax(4.5rem,auto)_max-content_auto_max-content_minmax(3.5rem,auto)_minmax(12rem,1fr)_minmax(3.5rem,auto)_minmax(5.5rem,auto)_minmax(5rem,auto)] gap-x-2 sm:gap-x-3 gap-y-1 text-xs px-0.5 min-w-[790px]"
+        >
+        {/* 贯通整张图的单根连续商店参考线（z-0 置于半透明色条底层，从顶轴 ▼ 精确连至底轴 ▲） */}
+        <Show when={npcLine() && chartColumnBox()}>
+          {(box) => {
+            const line = () => npcLine()!
+            return (
+              <div
+                class={
+                  'pointer-events-none absolute z-0 -translate-x-[0.5px] border-l ' +
+                  (line().overRight ? 'w-0 ' : 'w-3 ') +
+                  line().borderClass
+                }
+                style={{
+                  left: `${box().left + (line().pct / 100) * box().width}px`,
+                  top: `${box().top}px`,
+                  height: `${box().height}px`,
+                  'background-image': line().featherBg,
+                }}
+                aria-hidden="true"
+              />
+            )
+          }}
+        </Show>
         {/* 表头 */}
         <SortHeader sortKey="min" label="最低价" />
         <SortHeader sortKey="sale" label="中位成交价" />
@@ -744,7 +893,7 @@ export function ServerListingBarChart(props: {
                   {item.server}
                 </span>
                 <div
-                  class="relative h-4 min-w-0 overflow-hidden rounded-sm bg-muted/30"
+                  class="relative z-10 h-4 min-w-0 overflow-hidden rounded-sm bg-muted/30"
                   title={`挂单 ${item.listingCount} 条 / ${item.listingPoints.reduce((n, p) => n + p.quantity, 0)} 件；近 30 天成交 ${item.salePoints.length} 笔`}
                 >
                   {/* 行内 P25~P75 图：最低价条 + 挂单 P25~P75 整块 + 成交 P25~P75（半幅） */}

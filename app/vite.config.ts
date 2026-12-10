@@ -33,8 +33,16 @@ function stripUniversalisPreconnect(siteTarget: SiteTarget): Plugin {
 }
 
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, fileURLToPath(new URL('.', import.meta.url)), 'VITE_SITE_TARGET')
+  const envDir = fileURLToPath(new URL('.', import.meta.url))
+  const env = loadEnv(mode, envDir, 'VITE_')
   const siteTarget = resolveSiteTarget(env.VITE_SITE_TARGET)
+  const cdnSource = (process.env.CDN_SOURCE || '').trim().toLowerCase()
+  const cdnOrigin = (
+    process.env.VITE_CDN_ORIGIN ||
+    env.VITE_CDN_ORIGIN ||
+    (cdnSource === 'local' ? 'http://127.0.0.1:8015' : '')
+  ).trim().replace(/\/+$/, '')
+  const dbOrigin = (process.env.VITE_DB_ORIGIN || env.VITE_DB_ORIGIN || '').trim().replace(/\/+$/, '')
 
   return {
     base,
@@ -49,6 +57,8 @@ export default defineConfig(({ mode }) => {
     },
     define: {
       'import.meta.env.VITE_SITE_TARGET': JSON.stringify(siteTarget),
+      ...(cdnOrigin ? { 'import.meta.env.VITE_CDN_ORIGIN': JSON.stringify(cdnOrigin) } : {}),
+      ...(dbOrigin ? { 'import.meta.env.VITE_DB_ORIGIN': JSON.stringify(dbOrigin) } : {}),
       __BUILD_DATE__: JSON.stringify(gitCommit.date ? gitCommit.date.slice(0, 10) : ''),
       __GIT_COMMIT__: JSON.stringify(gitCommit.commit),
       __GIT_COMMIT_SUBJECT__: JSON.stringify(gitCommit.subject),

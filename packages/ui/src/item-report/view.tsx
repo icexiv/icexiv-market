@@ -1,6 +1,6 @@
 import { createMemo, createSignal, createEffect, Show, For, onMount, onCleanup, type JSX } from 'solid-js'
 import { Root as ButtonPrimitive } from '@kobalte/core/button'
-import { computeItemStats, filterMarketQuality, getIconUrl, baseUrl, isFishItem, type ItemInfo, type WorldDirectory, type ItemReportMarketState, type ItemReportHistoryState, type MarketQuality } from '@xiv-market/shared'
+import { computeItemStats, DB_ORIGIN, filterMarketQuality, getIconUrl, baseUrl, isFishItem, type ItemInfo, type WorldDirectory, type ItemReportMarketState, type ItemReportHistoryState, type MarketQuality } from '@xiv-market/shared'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../card'
 import { QualityBadge } from '../quality-badge'
 import { Skeleton } from '../skeleton'
@@ -19,6 +19,7 @@ import { formatGil, formatDailySales, formatTime } from './format'
 // 传入 onToggle 时每一项变成开关，hidden 里的系列在图上不画。
 function DistributionLegend(props: {
   showMin?: boolean
+  npcPrice?: number | null
   class?: string
   hidden?: ReadonlySet<string>
   onToggle?: (key: string) => void
@@ -62,6 +63,18 @@ function DistributionLegend(props: {
         </svg>
       ),
     },
+    ...(props.npcPrice && props.npcPrice > 0
+      ? [{
+          key: 'npc',
+          label: `商店 ${formatGil(props.npcPrice)}`,
+          icon: (
+            <svg viewBox="0 0 18 10" class="h-2.5 w-[18px]" aria-hidden="true">
+              <rect x="7" y="1" width="9" height="8" class="fill-rose-500" fill-opacity="0.16" />
+              <line x1="7" y1="0" x2="7" y2="10" class="stroke-rose-500" stroke-width="1.5" stroke-opacity="0.65" />
+            </svg>
+          ),
+        }]
+      : []),
   ]
 
   return (
@@ -103,7 +116,7 @@ function ItemSourceLinks(props: { itemId: number; itemName: string; compact?: bo
   const links = () => [
     { name: '灰机wiki', label: '在灰机wiki查看', image: 'huiji.webp', href: `https://ff14.huijiwiki.com/wiki/${encodeURIComponent('物品:' + props.itemName)}` },
     { name: 'Garland Tools', label: '在 Garland Tools 查看', image: 'garland.webp', href: `https://garlandtools.cn/db/#item/${props.itemId}` },
-    { name: 'IceXIV DB', label: '在 IceXIV DB 查看', image: 'icexivdb.png', href: `https://db.icexiv.top/items/${props.itemId}.html` },
+    { name: 'IceXIV DB', label: '在 IceXIV DB 查看', image: 'icexivdb.png', href: `${DB_ORIGIN}/items/${props.itemId}.html` },
     ...(isFishItem(props.itemId) ? [{ name: '鱼糕', label: '在鱼糕查看', image: 'fishcake.webp', href: `https://fish.ffmomola.com/ng/#/wiki/fish/${props.itemId}` }] : []),
   ]
   return <For each={links()}>{link => (
@@ -133,6 +146,10 @@ export interface ItemReportViewProps {
   itemActions?: () => JSX.Element
   actions?: (compact: boolean) => JSX.Element
   refreshAction?: () => JSX.Element
+  /** 位于 Sticky Header 下方、HQ/NQ 统计卡上方的网页端补充区（来源小卡与两列配方关联） */
+  beforeStats?: () => JSX.Element
+  /** NPC 金币商店参考价，用于在挂单成交分布图上绘制红色虚线 */
+  npcPrice?: number | null
 }
 
 /** Shared live report. All data and acquisition states arrive through props. */
@@ -501,6 +518,8 @@ export function ItemReportView(props: ItemReportViewProps) {
         </Show>
       </div>
 
+      {props.beforeStats?.()}
+
       <Show
         when={stats()}
         fallback={
@@ -660,7 +679,7 @@ export function ItemReportView(props: ItemReportViewProps) {
               <CardDescription class="text-xs">各服务器挂单区间与近 30 天成交区间</CardDescription>
             </div>
             {/* 图例：统计卡与图表共用同一套小图形，不占表格行空间 */}
-            <DistributionLegend hidden={hiddenSeries()} onToggle={toggleSeries} class="hidden shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 pt-0.5 text-[10px] text-muted-foreground sm:flex" />
+            <DistributionLegend npcPrice={props.npcPrice} hidden={hiddenSeries()} onToggle={toggleSeries} class="hidden shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 pt-0.5 text-[10px] text-muted-foreground sm:flex" />
             </div>
           </CardHeader>
           <CardContent class="pt-0">
@@ -674,7 +693,17 @@ export function ItemReportView(props: ItemReportViewProps) {
                 />
               }
             >
-              <ServerListingBarChart directory={directory()} listings={filteredListings()} history={filteredHistory()} scope={scope()} historyLoading={props.history.data === undefined && !props.history.error} historyError={props.history.data === undefined && Boolean(props.history.error)} hidden={hiddenSeries()} />
+              <ServerListingBarChart
+                directory={directory()}
+                listings={filteredListings()}
+                history={filteredHistory()}
+                scope={scope()}
+                historyLoading={props.history.data === undefined && !props.history.error}
+                historyError={props.history.data === undefined && Boolean(props.history.error)}
+                hidden={hiddenSeries()}
+                npcPrice={props.npcPrice}
+                npcPriceIsNqRef={canBeHqItem() && qualityFilter() === 'hq'}
+              />
             </Show>
           </CardContent>
         </Card>

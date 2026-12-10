@@ -9,6 +9,7 @@
   ],
   "scripts": {
     "dev": "bun run --cwd app dev",
+    "dev:local": "CDN_SOURCE=local bun run --cwd app dev",
     "build": "bun run --cwd app build",
     "preview": "bun run --cwd app preview",
     "purge-cdn": "bun run scripts/purge-cdn.ts",

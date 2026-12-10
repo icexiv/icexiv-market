@@ -1,5 +1,6 @@
 import type { DataCenter, World, MarketData, HistoryData, Listing } from './types'
 import type { ItemInfo } from './items'
+import type { ItemSources } from './item-relations'
 import { normalizeMarketData, normalizeHistoryData } from './market-normalize'
 
 export type MarketQuality = 'nq' | 'hq'
@@ -21,6 +22,10 @@ export interface ItemReportData {
   scope: string
   fetchedAtMs: number
   item: ItemInfo
+  /** Optional NPC gil shop reference price; omitted when not sold by gil shops. */
+  npcPrice?: number
+  /** Optional compact acquisition sources for static chips in image exports. */
+  sources?: ItemSources
   dataCenters: DataCenter[]
   worlds: World[]
   market: Record<string, unknown> & { itemID: number; listings: unknown[] }

@@ -1,6 +1,12 @@
 import { createSignal } from 'solid-js'
 import { fetchJsonWithTimeout } from './async'
 import { firstAvailable, type DataSource } from './first-available'
+import {
+  decodeMarketProfileRelations,
+  setItemRelationsMaps,
+  type RawMarketProfileRecipe,
+  type RawMarketProfileSource,
+} from './item-relations'
 
 export interface ItemInfo {
   name: string
@@ -29,15 +35,31 @@ interface DataManifest {
   }
 }
 
-export const CDN_ORIGIN = 'https://cdn.icexiv.top'
+function readEnvOrigin(key: 'VITE_CDN_ORIGIN' | 'VITE_DB_ORIGIN', fallback: string): string {
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env
+  const raw = env?.[key]?.trim().replace(/\/+$/, '')
+  return raw || fallback
+}
+
+export const CDN_ORIGIN = readEnvOrigin('VITE_CDN_ORIGIN', 'https://cdn.icexiv.top')
+export const DB_ORIGIN = readEnvOrigin('VITE_DB_ORIGIN', 'https://db.icexiv.top')
 export const ITEMS_MANIFEST_URL = `${CDN_ORIGIN}/data/manifest.json`
 export const ITEMS_PROFILE_URL = `${CDN_ORIGIN}/data/profiles/market.json`
 
 const ITEMS_SOURCES: readonly DataSource[] = [
-  { id: 'cdn', label: 'IceXIV CDN', url: ITEMS_PROFILE_URL },
+  { id: 'cdn', label: CDN_ORIGIN === 'https://cdn.icexiv.top' ? 'IceXIV CDN' : `Local CDN (${CDN_ORIGIN})`, url: ITEMS_PROFILE_URL },
 ]
 
-type ItemsPayload = Record<string, { name: string; icon: number; canBeHq?: boolean }>
+type ItemsPayload = Record<
+  string,
+  {
+    name: string
+    icon: number
+    canBeHq?: boolean
+    r?: readonly RawMarketProfileRecipe[]
+    s?: RawMarketProfileSource
+  }
+>
 
 let itemsCache = new Map<number, ItemInfo>()
 let itemsLoaded = false
@@ -94,7 +116,10 @@ async function fetchItems(expectedSha256?: string) {
       signal,
       { label: `物品数据 · ${source.label}`, sha256: expectedSha256 || undefined },
     )
-    return normalizeItems(payload)
+    return {
+      items: normalizeItems(payload),
+      relations: decodeMarketProfileRelations(payload),
+    }
   })
 }
 
@@ -124,7 +149,13 @@ export async function loadItems(): Promise<void> {
       const marketMeta = manifest?.files?.market
       const sha256 = typeof marketMeta?.sha256 === 'string' ? marketMeta.sha256 : ''
       const result = await fetchItems(sha256 || undefined)
-      itemsCache = result.data
+      itemsCache = result.data.items
+      if (result.data.relations.hasData) {
+        setItemRelationsMaps(
+          result.data.relations.recipesByResult,
+          result.data.relations.sourcesByItem,
+        )
+      }
       setLoadedItemsSource(result.source)
       itemCount = itemsCache.size
       itemsCommit = manifest?.source?.commit?.slice(0, 12) ?? ''
