@@ -85,8 +85,13 @@ export default function ItemDetail() {
     return typeof min === 'number' && Number.isFinite(min) && min > 0 ? min : null
   })
   const backHref = () => {
+    const params = new URLSearchParams()
     const q = typeof searchParams.q === 'string' ? searchParams.q.trim() : ''
-    return q ? `/?q=${encodeURIComponent(q)}` : '/'
+    const page = Number(searchParams.page)
+    if (q) params.set('q', q)
+    if (Number.isInteger(page) && page > 1) params.set('page', String(page))
+    const suffix = params.size ? `?${params.toString()}` : ''
+    return `/${suffix}`
   }
 
   return (

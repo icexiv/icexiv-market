@@ -25,6 +25,11 @@ function TableSkeleton(props: { rows: number }) {
   )
 }
 
+function parsePage(value: unknown): number {
+  const page = Number(value)
+  return Number.isInteger(page) && page > 0 ? page : 1
+}
+
 export default function Home() {
   const [searchParams, setSearchParams] = useSearchParams()
   const marketCache = createHomeMarketListCache()
@@ -32,7 +37,7 @@ export default function Home() {
   const [searchQuery, setSearchQuery] = createSignal(initialSearchQuery)
   const [debouncedQuery, setDebouncedQuery] = createSignal(initialSearchQuery)
   const [isComposing, setIsComposing] = createSignal(false)
-  const [page, setPage] = createSignal(1)
+  const [page, setPage] = createSignal(parsePage(searchParams.page))
   const searching = () => searchQuery().trim().length > 0
   const shortcutLabel = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
   let searchInput: HTMLInputElement | undefined
@@ -62,7 +67,7 @@ export default function Home() {
     batch(() => {
       setSearchQuery(q)
       setDebouncedQuery(q)
-      setPage(1)
+      setPage(parsePage(searchParams.page))
     })
   }))
 
@@ -75,7 +80,7 @@ export default function Home() {
         setDebouncedQuery('')
         setPage(1)
       })
-      setSearchParams({ q: undefined }, { replace: true })
+      setSearchParams({ q: undefined, page: undefined }, { replace: true })
       return
     }
     searchTimer = window.setTimeout(() => {
@@ -83,7 +88,7 @@ export default function Home() {
         setDebouncedQuery(value)
         setPage(1)
       })
-      setSearchParams({ q: value }, { replace: true })
+      setSearchParams({ q: value, page: undefined }, { replace: true })
     }, 300)
   }
 
@@ -99,6 +104,11 @@ export default function Home() {
   const clearSearch = () => {
     setSearch('')
     searchInput?.focus()
+  }
+
+  const changePage = (next: number) => {
+    setPage(next)
+    setSearchParams({ page: next > 1 ? next : undefined }, { replace: true })
   }
 
   return (
@@ -167,7 +177,7 @@ export default function Home() {
         draft={searchQuery().trim()}
         query={debouncedQuery().trim()}
         page={page()}
-        onPageChange={setPage}
+        onPageChange={changePage}
         onClear={clearSearch}
       />
     </div>
@@ -198,8 +208,9 @@ function SearchResults(props: {
   })
 
   const totalPages = createMemo(() => Math.max(1, Math.ceil((matchedItems()?.length ?? 0) / PAGE_SIZE)))
+  const page = () => Math.min(props.page, totalPages())
   const currentItems = createMemo(() => {
-    const start = (props.page - 1) * PAGE_SIZE
+    const start = (page() - 1) * PAGE_SIZE
     return matchedItems()?.slice(start, start + PAGE_SIZE)
   })
 
@@ -219,8 +230,11 @@ function SearchResults(props: {
   }
 
   const itemPath = (itemId: number) => {
-    const q = query()
-    return q ? `/item/${itemId}?q=${encodeURIComponent(q)}` : `/item/${itemId}`
+    const params = new URLSearchParams()
+    if (query()) params.set('q', query()!)
+    if (page() > 1) params.set('page', String(page()))
+    const suffix = params.size ? `?${params.toString()}` : ''
+    return `/item/${itemId}${suffix}`
   }
   return (
     <section aria-labelledby="market-search-results">
@@ -280,9 +294,9 @@ function SearchResults(props: {
       <Show when={totalPages() > 1}>
         <div class="mt-4 flex flex-col items-center gap-2">
           <span class="text-xs text-muted-foreground">
-            第 {props.page} / {totalPages()} 页
+            第 {page()} / {totalPages()} 页
           </span>
-          <Pagination page={props.page} totalPages={totalPages()} onChange={props.onPageChange} />
+          <Pagination page={page()} totalPages={totalPages()} onChange={props.onPageChange} />
         </div>
       </Show>
     </section>
