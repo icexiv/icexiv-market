@@ -13,7 +13,7 @@
   - `/api/v2/aggregated/...`、`/api/v2/history/...`
   - `/api/v2/<world|dc|region>/<id,id,...>`
   - `/healthz`
-- 只缓存 2xx；TTL 取上游 `Cache-Control: max-age`，夹在 30–600 s；`marketable` 单独用 `MARKETABLE_TTL`（默认 1 h），`data-centers` / `worlds` 24 h。
+- 只缓存 2xx；普通行情用 `MARKET_TTL`（默认 30 s），上游 `Cache-Control: max-age` 更短则采用更短的值。`marketable` 单独用 `MARKETABLE_TTL`（默认 1 h），`data-centers` / `worlds` 24 h。普通行情 TTL 不限制回源失败时旧副本的年龄。
 - 命中与未命中都返回 `x-proxy-cache: hit|miss`，命中额外带 `Age`，`Cache-Control` 按剩余 TTL 下发，浏览器/CDN 与本机缓存口径一致。
 - 上游请求走 reqwest 连接池（TLS 用 rustls，ALPN 协商 h2），复用同一连接，省掉每次 0.4–1.6 s 的握手。
 - 缓存为 FIFO 淘汰，容量 `CACHE_MAX_MB` / `CACHE_MAX_ENTRIES`；不落盘，进程重启即清空。
@@ -91,7 +91,7 @@ caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
 | `UPSTREAM` | `https://universalis.app` | 上游基地址（测试时可指到镜像） |
 | `CACHE_MAX_MB` | `64` | 缓存字节上限 |
 | `CACHE_MAX_ENTRIES` | `20000` | 缓存条目上限 |
-| `DEFAULT_TTL` | `300` | 上游没给 `max-age` 时的 TTL |
+| `MARKET_TTL` | `30` | 普通行情的默认 TTL 和上限（秒） |
 | `MARKETABLE_TTL` | `3600` | 可交易物品 ID 表的 TTL |
 | `UPSTREAM_RPS` | `8` | 出站令牌桶速率（文档上限 25/s，留余量） |
 | `UPSTREAM_BURST` | `8` | 出站令牌桶容量 |

@@ -2,7 +2,7 @@
 //!
 //! 关键行为：
 //! - 上游连接复用（reqwest 连接池，TLS 走 ALPN，能协商到 h2），避免每次重付 TLS 握手；
-//! - 进程内缓存，TTL 取上游 `Cache-Control: max-age` 并夹到安全区间；
+//! - 进程内缓存，普通行情 TTL 不超过本地上限，也不超过上游 `Cache-Control: max-age`；
 //! - 只缓存 2xx；命中与未命中都用 `x-proxy-cache` 标出来，方便压测与线上排查。
 //!
 //! 子命令 `bench` 用同一套 HTTP 客户端压测任意 URL（本服务或上游直连），
@@ -23,8 +23,6 @@ use tokio::net::TcpListener;
 
 const HIT: &str = "hit";
 const MISS: &str = "miss";
-const MAX_UPSTREAM_TTL: Duration = Duration::from_secs(600);
-const MIN_UPSTREAM_TTL: Duration = Duration::from_secs(30);
 const ALLOWED_ORIGINS: &[&str] = &[
     "https://market.icexiv.top",
     "https://market-stage.icexiv.top",
@@ -41,7 +39,7 @@ struct App {
     /// 入站按 IP 限速，防止单 IP 刷爆上游额度
     ip_limiter: IpLimiter,
     stats: Stats,
-    default_ttl: Duration,
+    market_ttl: Duration,
     marketable_ttl: Duration,
 }
 
@@ -264,16 +262,40 @@ fn parse_max_age(cache_control: Option<&str>) -> Option<Duration> {
     })
 }
 
-fn ttl_for(app: &App, path: &str, cache_control: Option<&str>) -> Duration {
+fn ttl_for(path: &str, cache_control: Option<&str>, market_ttl: Duration, marketable_ttl: Duration) -> Duration {
     if matches!(path, "/api/v2/data-centers" | "/api/v2/worlds") {
         return Duration::from_secs(24 * 60 * 60);
     }
     if path == "/api/v2/marketable" {
-        return app.marketable_ttl;
+        return marketable_ttl;
     }
     parse_max_age(cache_control)
-        .unwrap_or(app.default_ttl)
-        .clamp(MIN_UPSTREAM_TTL, MAX_UPSTREAM_TTL)
+        .map_or(market_ttl, |upstream_ttl| upstream_ttl.min(market_ttl))
+}
+
+#[cfg(test)]
+mod ttl_tests {
+    use super::*;
+
+    #[test]
+    fn market_ttl_is_the_fallback_and_upper_bound() {
+        let market_ttl = Duration::from_secs(30);
+        let marketable_ttl = Duration::from_secs(3600);
+        let path = "/api/v2/aggregated/%E4%B8%AD%E5%9B%BD/5710";
+        for (header, seconds) in [
+            (None, 30),
+            (Some("public, max-age=300"), 30),
+            (Some("max-age=10"), 10),
+            (Some("max-age=0"), 0),
+            (Some("max-age=invalid"), 30),
+        ] {
+            assert_eq!(ttl_for(path, header, market_ttl, marketable_ttl), Duration::from_secs(seconds));
+        }
+        for path in ["/api/v2/data-centers", "/api/v2/worlds"] {
+            assert_eq!(ttl_for(path, None, market_ttl, marketable_ttl), Duration::from_secs(86400));
+        }
+        assert_eq!(ttl_for("/api/v2/marketable", None, market_ttl, marketable_ttl), marketable_ttl);
+    }
 }
 
 /// 只保留白名单查询参数（目前只有 history 的 entriesWithin），避免随机 query 穿透缓存。
@@ -364,9 +386,9 @@ async fn fetch(app: &App, path_and_query: &str) -> Result<Entry, FetchError> {
         retry_after: None,
         message: format!("body: {e}"),
     })?;
-    // 用请求路径（不含查询串）判断 TTL；max-age 取上游，缺失时用默认值
+    // 用请求路径（不含查询串）判断 TTL；普通行情采用本地上限与上游 max-age 中较短者。
     let path = path_and_query.split('?').next().unwrap_or("");
-    let ttl = ttl_for(app, path, cache_control.as_deref());
+    let ttl = ttl_for(path, cache_control.as_deref(), app.market_ttl, app.marketable_ttl);
     let now = Instant::now();
     Ok(Entry {
         status: status.as_u16(),
@@ -608,17 +630,17 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         limiter: Limiter::new(rps, burst),
         ip_limiter: IpLimiter::new(ip_rps, ip_burst),
         stats: Stats::default(),
-        default_ttl: env_secs("DEFAULT_TTL", 300),
+        market_ttl: env_secs("MARKET_TTL", 30),
         marketable_ttl: env_secs("MARKETABLE_TTL", 3600),
     });
 
     let router = Router::new().fallback(handle).with_state(app.clone());
     let listener = TcpListener::bind(&listen).await?;
     eprintln!(
-        "universalis-proxy listening on {listen} -> {} (cache {} MiB, default ttl {}s, marketable ttl {}s)",
+        "universalis-proxy listening on {listen} -> {} (cache {} MiB, market ttl {}s, marketable ttl {}s)",
         app.upstream,
         max_bytes / 1024 / 1024,
-        app.default_ttl.as_secs(),
+        app.market_ttl.as_secs(),
         app.marketable_ttl.as_secs()
     );
     axum::serve(listener, router).with_graceful_shutdown(shutdown_signal()).await?;
