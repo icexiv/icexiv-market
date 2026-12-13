@@ -482,11 +482,14 @@ export default function ItemsPage() {
     ].join('\u0000')
 
   createEffect(on(paramsSignature, () => {
+    const parsed = parseMarketCatalogParams(searchParams)
+    if (filtersEqual(parsed.filter, filter()) && parsed.page === page()) return
     window.clearTimeout(searchTimer)
     window.clearTimeout(elTimer)
     window.clearTimeout(ilvlTimer)
-    const parsed = parseMarketCatalogParams(searchParams)
-    if (filtersEqual(parsed.filter, filter()) && parsed.page === page()) return
+    searchTimer = undefined
+    elTimer = undefined
+    ilvlTimer = undefined
     batch(() => {
       setFilter(parsed.filter)
       setQueryDraft(parsed.filter.query)
@@ -509,7 +512,23 @@ export default function ItemsPage() {
 
   const updateFilter = (patch: Partial<MarketCatalogFilter>) => {
     const current = filter()
-    const merged: MarketCatalogFilter = { ...current, ...patch }
+    const merged: MarketCatalogFilter = { ...current }
+
+    // Flush pending debounced range inputs before applying another filter control
+    // (e.g. typing 100 in 装备等级 and immediately selecting 职业).
+    if (elTimer !== undefined && patch.equipLevelMin === undefined && patch.equipLevelMax === undefined) {
+      window.clearTimeout(elTimer)
+      elTimer = undefined
+      merged.equipLevelMin = parseEquipLevelInput(elMinDraft())
+      merged.equipLevelMax = parseEquipLevelInput(elMaxDraft())
+    }
+    if (ilvlTimer !== undefined && patch.ilvlMin === undefined && patch.ilvlMax === undefined) {
+      window.clearTimeout(ilvlTimer)
+      ilvlTimer = undefined
+      merged.ilvlMin = parseOptionalIntInput(ilvlMinDraft())
+      merged.ilvlMax = parseOptionalIntInput(ilvlMaxDraft())
+    }
+    Object.assign(merged, patch)
 
     if (patch.category !== undefined && patch.category !== null) {
       const catGroup = getMarketGroupForCategory(patch.category)
@@ -524,11 +543,13 @@ export default function ItemsPage() {
     const nextCaps = getGroupFilterCapabilities(next.group)
     if (!nextCaps.equipLevel) {
       window.clearTimeout(elTimer)
+      elTimer = undefined
       setElMinDraft('')
       setElMaxDraft('')
     }
     if (!nextCaps.ilvl) {
       window.clearTimeout(ilvlTimer)
+      ilvlTimer = undefined
       setIlvlMinDraft('')
       setIlvlMaxDraft('')
     }
@@ -538,6 +559,7 @@ export default function ItemsPage() {
 
   const setSearch = (value: string) => {
     window.clearTimeout(searchTimer)
+    searchTimer = undefined
     if (isComposing()) return
     setQueryDraft(value)
     if (!value.trim()) {
@@ -545,6 +567,7 @@ export default function ItemsPage() {
       return
     }
     searchTimer = window.setTimeout(() => {
+      searchTimer = undefined
       commitState({ ...filter(), query: value }, 1)
     }, 250)
   }
@@ -552,6 +575,7 @@ export default function ItemsPage() {
   const scheduleElUpdate = (nextMin: string, nextMax: string) => {
     window.clearTimeout(elTimer)
     elTimer = window.setTimeout(() => {
+      elTimer = undefined
       updateFilter({
         equipLevelMin: parseEquipLevelInput(nextMin),
         equipLevelMax: parseEquipLevelInput(nextMax),
@@ -562,6 +586,7 @@ export default function ItemsPage() {
   const scheduleIlvlUpdate = (nextMin: string, nextMax: string) => {
     window.clearTimeout(ilvlTimer)
     ilvlTimer = window.setTimeout(() => {
+      ilvlTimer = undefined
       updateFilter({
         ilvlMin: parseOptionalIntInput(nextMin),
         ilvlMax: parseOptionalIntInput(nextMax),
@@ -573,6 +598,9 @@ export default function ItemsPage() {
     window.clearTimeout(searchTimer)
     window.clearTimeout(elTimer)
     window.clearTimeout(ilvlTimer)
+    searchTimer = undefined
+    elTimer = undefined
+    ilvlTimer = undefined
     batch(() => {
       setQueryDraft('')
       setElMinDraft('')
@@ -1122,7 +1150,7 @@ export default function ItemsPage() {
                       <ArmorJobSelect
                         value={filter().job}
                         onChange={(job) => updateFilter({ job })}
-                        triggerClass="h-7 w-28 px-2"
+                        triggerClass="h-7 w-24 px-2"
                       />
                     </div>
                   </Show>
@@ -1141,7 +1169,7 @@ export default function ItemsPage() {
                           setElMinDraft(val)
                           scheduleElUpdate(val, elMaxDraft())
                         }}
-                        class="h-7 w-12 px-1 text-center text-xs tabular-nums"
+                        class="h-7 w-11 px-1 text-center text-xs tabular-nums"
                       />
                       <span class="text-xs text-muted-foreground" aria-hidden="true">–</span>
                       <Input
@@ -1155,7 +1183,7 @@ export default function ItemsPage() {
                           setElMaxDraft(val)
                           scheduleElUpdate(elMinDraft(), val)
                         }}
-                        class="h-7 w-12 px-1 text-center text-xs tabular-nums"
+                        class="h-7 w-11 px-1 text-center text-xs tabular-nums"
                       />
                     </div>
                   </Show>
@@ -1174,7 +1202,7 @@ export default function ItemsPage() {
                           setIlvlMinDraft(val)
                           scheduleIlvlUpdate(val, ilvlMaxDraft())
                         }}
-                        class="h-7 w-13 px-1.5 text-center text-xs tabular-nums"
+                        class="h-7 w-12 px-1 text-center text-xs tabular-nums"
                       />
                       <span class="text-xs text-muted-foreground" aria-hidden="true">–</span>
                       <Input
@@ -1188,7 +1216,7 @@ export default function ItemsPage() {
                           setIlvlMaxDraft(val)
                           scheduleIlvlUpdate(ilvlMinDraft(), val)
                         }}
-                        class="h-7 w-13 px-1.5 text-center text-xs tabular-nums"
+                        class="h-7 w-12 px-1 text-center text-xs tabular-nums"
                       />
                     </div>
                   </Show>
