@@ -75,7 +75,7 @@ function MarketMetric(props: {
   const server = (hq: boolean) => (hq ? props.item?.hq : props.item?.nq)?.minListingWorldId
   const displayValue = (amount: number) => props.kind === 'velocity'
     ? `${amount < 0.01 ? '<0.01' : amount.toFixed(2)}/天`
-    : `${formatGil(amount)}${props.kind === 'listing' && !props.card ? ' Gil' : ''}`
+    : formatGil(amount)
   return (
     <Show when={value(false) !== undefined || value(true) !== undefined}
       fallback={<span class="text-muted-foreground">—</span>}>
@@ -83,11 +83,19 @@ function MarketMetric(props: {
         props.card && props.kind === 'velocity' && 'flex-row flex-wrap gap-x-2')}>
         <For each={qualities}>{hq =>
           <Show when={value(hq)}>{amount =>
-            <div class={cn('flex items-center gap-x-1 gap-y-0.5', props.kind === 'listing' ? 'flex-wrap' : 'whitespace-nowrap', props.card && props.kind === 'average' && 'justify-end')}>
+            <div class={cn(
+              'flex items-center gap-x-1 gap-y-0.5',
+              props.card && props.kind === 'listing' ? 'flex-wrap' : 'whitespace-nowrap',
+              props.card && props.kind === 'average' && 'justify-end',
+            )}>
               <Show when={props.canHq}><QualityBadge hq={hq} class="px-1 py-px leading-none" /></Show>
               <span class={hq || value(true) === undefined ? 'font-medium' : 'text-muted-foreground'}>{displayValue(amount())}</span>
               <Show when={props.kind === 'listing' && server(hq)}>
-                <WorldBadge directory={worldDirectory()} worldId={server(hq)} class={props.card ? 'text-[10px]' : 'text-xs'} />
+                <WorldBadge
+                  directory={worldDirectory()}
+                  worldId={server(hq)}
+                  class={props.card ? 'text-[10px] text-muted-foreground' : 'text-[11px] text-muted-foreground'}
+                />
               </Show>
             </div>
           }</Show>
@@ -235,7 +243,7 @@ export function MarketItemList(props: {
           <TableHeader>
             <TableRow class="hover:bg-transparent">
               <TableHead class={props.inPanel ? 'w-[35%]' : 'w-[34%]'}>物品</TableHead>
-              <TableHead class={props.inPanel ? 'w-[24%]' : undefined}>最低挂单</TableHead>
+              <TableHead class={props.inPanel ? 'w-[24%]' : undefined}>最低挂单 (Gil)</TableHead>
               <TableHead>均价</TableHead>
               <TableHead>日销量</TableHead>
               <TableHead class={props.inPanel ? undefined : 'hidden w-[92px] lg:table-cell'}>数据更新</TableHead>
