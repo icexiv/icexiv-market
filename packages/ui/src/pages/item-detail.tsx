@@ -108,17 +108,17 @@ export default function ItemDetail() {
       onQualityChange={quality => setSearchParams({ quality })}
       npcPrice={npcPrice()}
       beforeStats={() => (
-        <>
-          <ItemSourceChips itemId={numericItemId()} sources={itemSources()} marketMinPrice={nqMarketMinPrice()} />
-          <ItemCraftingRelations
-            itemId={numericItemId()}
-            scope={queryScope() || undefined}
-            recipes={itemRecipes()}
-            uses={itemUses()}
-            cache={relationsCache}
-            refreshTick={relationsRefreshTick()}
-          />
-        </>
+        <ItemSourceChips itemId={numericItemId()} sources={itemSources()} marketMinPrice={nqMarketMinPrice()} />
+      )}
+      relationsSlot={() => (
+        <ItemCraftingRelations
+          itemId={numericItemId()}
+          scope={queryScope() || undefined}
+          recipes={itemRecipes()}
+          uses={itemUses()}
+          cache={relationsCache}
+          refreshTick={relationsRefreshTick()}
+        />
       )}
       market={{
         data: marketMatched() === undefined ? undefined : marketMatched()![numericItemId()] ?? null,
@@ -149,7 +149,7 @@ export default function ItemDetail() {
         <div class="flex min-w-0 items-center gap-1.5">
           <span class="hidden text-xs whitespace-nowrap text-muted-foreground md:inline" aria-hidden="true">范围</span>
           <ScopeSelect value={scope()} onChange={changeScope} region={selectedRegion()}
-            class="max-w-26 cursor-pointer gap-1! px-2! shadow-none! hover:bg-accent focus-visible:ring-2! min-[380px]:max-w-34 md:max-w-none md:gap-2! md:px-3! [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate" />
+            class="max-w-36 cursor-pointer gap-1.5! px-2.5! shadow-none! hover:bg-accent focus-visible:ring-2! md:max-w-none md:gap-2! md:px-3! [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate" />
         </div>
       )}
     />

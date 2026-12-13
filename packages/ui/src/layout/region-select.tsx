@@ -17,7 +17,7 @@ export default function RegionSelect() {
         <SelectItem item={props.item}>{props.item.rawValue}</SelectItem>
       )}
     >
-      <SelectTrigger size="sm">
+      <SelectTrigger size="sm" aria-label="选择区域" class="h-9 gap-1.5 px-2.5 sm:h-8 sm:gap-2 sm:px-3">
         <SelectValue<string>>{(state) => state.selectedOption()}</SelectValue>
       </SelectTrigger>
       <SelectPortal>

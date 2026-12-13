@@ -94,7 +94,6 @@ function DashboardQuickSearch(props: { marketableItems: readonly number[] | unde
   const [isComposing, setIsComposing] = createSignal(false)
   const [open, setOpen] = createSignal(false)
   const [activeIndex, setActiveIndex] = createSignal(-1)
-  const shortcutLabel = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
   let containerRef: HTMLDivElement | undefined
   let inputRef: HTMLInputElement | undefined
 
@@ -115,34 +114,13 @@ function DashboardQuickSearch(props: { marketableItems: readonly number[] | unde
   })
 
   onMount(() => {
-    const onGlobalKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.altKey ||
-        event.shiftKey ||
-        !(event.ctrlKey || event.metaKey) ||
-        event.key.toLowerCase() !== 'k' ||
-        !inputRef ||
-        inputRef.closest('[inert], [aria-hidden="true"]') ||
-        document.querySelector('[role="dialog"]:not([hidden]), dialog[open]')
-      ) return
-      event.preventDefault()
-      if (event.repeat) return
-      inputRef.focus({ preventScroll: true })
-      inputRef.scrollIntoView({ block: 'nearest' })
-      inputRef.select()
-      if (trimmed()) setOpen(true)
-    }
     const onPointerDown = (event: MouseEvent) => {
       if (containerRef && event.target instanceof Node && !containerRef.contains(event.target)) {
         setOpen(false)
       }
     }
-    window.addEventListener('keydown', onGlobalKeyDown)
     document.addEventListener('mousedown', onPointerDown)
     onCleanup(() => {
-      window.removeEventListener('keydown', onGlobalKeyDown)
       document.removeEventListener('mousedown', onPointerDown)
     })
   })
@@ -227,7 +205,6 @@ function DashboardQuickSearch(props: { marketableItems: readonly number[] | unde
               ? `quick-search-option-${results().matches[activeIndex()]}`
               : undefined
           }
-          aria-keyshortcuts="Control+K Meta+K"
           placeholder="快速搜索物品名称或 ID，回车进入物品筛选..."
           value={query()}
           onFocus={() => { if (trimmed()) setOpen(true) }}
@@ -243,19 +220,9 @@ function DashboardQuickSearch(props: { marketableItems: readonly number[] | unde
             setOpen(e.currentTarget.value.trim().length > 0)
           }}
           onKeyDown={handleKeyDown}
-          class="scroll-mt-16 pl-10 pr-16"
+          class="scroll-mt-16 pl-10 pr-10"
         />
-        <Show
-          when={query()}
-          fallback={
-            <kbd
-              aria-hidden="true"
-              class="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded border px-1.5 py-0.5 font-sans text-[10px] text-muted-foreground sm:block"
-            >
-              {shortcutLabel}
-            </kbd>
-          }
-        >
+        <Show when={query()}>
           <button
             type="button"
             class="absolute right-2 top-1/2 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"

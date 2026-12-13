@@ -1,4 +1,5 @@
-import { createMemo, For, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js'
+import { Root as ButtonPrimitive } from '@kobalte/core/button'
 import {
   cva,
   DB_ORIGIN,
@@ -14,7 +15,7 @@ import { Tooltip, TooltipContent, TooltipPortal, TooltipTrigger } from '../toolt
 import { formatGil } from './format'
 
 const sourceChipVariants = cva(
-  'group inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium tabular-nums transition-colors',
+  'group inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs font-medium tabular-nums transition-colors sm:h-8 sm:px-2.5',
   {
     variants: {
       tone: {
@@ -87,6 +88,12 @@ interface SourceChipItem {
 /** 极简来源小卡片行：网页与截图共用，通过 interactive 控制是否附带 DB 锚点外链与悬停提示。 */
 export function ItemSourceChips(props: ItemSourceChipsProps) {
   const interactive = () => props.interactive !== false
+  const [expanded, setExpanded] = createSignal(false)
+
+  createEffect(() => {
+    props.itemId
+    setExpanded(false)
+  })
 
   const chips = createMemo<SourceChipItem[]>(() => {
     const s = props.sources
@@ -225,38 +232,92 @@ export function ItemSourceChips(props: ItemSourceChipsProps) {
     </>
   )
 
+  const canExpandOnMobile = () => interactive() && chips().length > 2
+
   return (
     <Show when={chips().length > 0}>
-      <div class="mb-3 flex flex-wrap items-center gap-1.5" role="region" aria-label="物品获取来源">
-        <span class="mr-0.5 text-xs font-medium text-muted-foreground">来源</span>
-        <For each={chips()}>
-          {(chip) => (
-            <Show
-              when={interactive()}
-              fallback={
+      <Show
+        when={interactive()}
+        fallback={
+          <div class="mb-3 flex flex-wrap items-center gap-1.5" role="region" aria-label="物品获取来源">
+            <span class="mr-0.5 text-xs font-medium text-muted-foreground">来源</span>
+            <For each={chips()}>
+              {(chip) => (
                 <span class={sourceChipVariants({ tone: chip.gilAlert ? 'gilAlert' : 'default', interactive: false })}>
                   {renderChipInner(chip)}
                 </span>
-              }
-            >
-              <Tooltip>
-                <TooltipTrigger
-                  as="a"
-                  href={chip.href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class={sourceChipVariants({ tone: chip.gilAlert ? 'gilAlert' : 'default', interactive: true })}
-                >
-                  {renderChipInner(chip)}
-                </TooltipTrigger>
-                <TooltipPortal>
-                  <TooltipContent class="max-w-64 whitespace-normal">{chip.tooltip}</TooltipContent>
-                </TooltipPortal>
-              </Tooltip>
+              )}
+            </For>
+          </div>
+        }
+      >
+        {/* 移动端默认单行横向滑动（可选展开为换行），避免多个来源胶囊占满 3-4 行首屏；桌面端保持自然换行 */}
+        <div
+          class={
+            'mb-3 flex gap-1.5 sm:flex-wrap sm:items-center ' +
+            (expanded() ? 'flex-col sm:flex-row' : 'items-center')
+          }
+          role="region"
+          aria-label="物品获取来源"
+        >
+          <div class={expanded() ? 'flex items-center justify-between sm:contents' : 'contents'}>
+            <span class="shrink-0 text-xs font-medium text-muted-foreground sm:mr-0.5">来源</span>
+            <Show when={canExpandOnMobile() && expanded()}>
+              <ButtonPrimitive
+                type="button"
+                aria-expanded={true}
+                onClick={() => setExpanded(false)}
+                class="inline-flex h-6 cursor-pointer items-center gap-0.5 rounded px-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:hidden"
+              >
+                <span>收起</span>
+                <svg class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m18 15-6-6-6 6" />
+                </svg>
+              </ButtonPrimitive>
             </Show>
-          )}
-        </For>
-      </div>
+          </div>
+          <div
+            class={
+              expanded()
+                ? 'flex flex-wrap items-center gap-1.5 sm:contents'
+                : 'flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto pr-2 [mask-image:linear-gradient(to_right,black_calc(100%-12px),transparent)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:contents sm:pr-0 sm:[mask-image:none]'
+            }
+          >
+            <For each={chips()}>
+              {(chip) => (
+                <Tooltip>
+                  <TooltipTrigger
+                    as="a"
+                    href={chip.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class={sourceChipVariants({ tone: chip.gilAlert ? 'gilAlert' : 'default', interactive: true })}
+                  >
+                    {renderChipInner(chip)}
+                  </TooltipTrigger>
+                  <TooltipPortal>
+                    <TooltipContent class="max-w-64 whitespace-normal">{chip.tooltip}</TooltipContent>
+                  </TooltipPortal>
+                </Tooltip>
+              )}
+            </For>
+          </div>
+          <Show when={canExpandOnMobile() && !expanded()}>
+            <ButtonPrimitive
+              type="button"
+              aria-expanded={false}
+              aria-label={`展开全部 ${chips().length} 项来源`}
+              onClick={() => setExpanded(true)}
+              class="inline-flex h-7 shrink-0 cursor-pointer items-center gap-0.5 rounded-md border border-border bg-muted/40 px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:hidden"
+            >
+              <span>全部</span>
+              <svg class="size-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </ButtonPrimitive>
+          </Show>
+        </div>
+      </Show>
     </Show>
   )
 }

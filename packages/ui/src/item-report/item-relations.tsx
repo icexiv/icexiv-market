@@ -544,12 +544,15 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
 
   const LIST_GRID_CLASS = 'space-y-0.5 sm:grid sm:grid-cols-[auto_minmax(0,1fr)_auto_auto_auto] sm:gap-x-3 sm:gap-y-0.5 sm:space-y-0'
 
+  const hasBoth = () => hasRecipes() && hasUses()
+
   return (
     <Show when={hasRecipes() || hasUses()}>
-      <Card class="mb-6 overflow-hidden py-0!" data-report-section="crafting-relations">
-        <div class="grid divide-y divide-border md:grid-cols-2 md:divide-x md:divide-y-0">
-          {/* 左列：制作配方（顶部 8 生产职业图标 Tab，无配方置灰，单次展示当前职业配方） */}
-          <section class="flex min-w-0 flex-col gap-1.5 px-4 pt-3 pb-3.5 sm:px-5" aria-label="制作配方">
+      <Card class="mb-4 overflow-hidden py-0! sm:mb-6" data-report-section="crafting-relations">
+        <div class={hasBoth() ? 'grid divide-y divide-border md:grid-cols-2 md:divide-x md:divide-y-0' : 'grid grid-cols-1'}>
+          {/* 左列：制作配方（仅在存在制作配方时渲染，避免无配方时在移动端占满首屏空态） */}
+          <Show when={hasRecipes()}>
+            <section class="flex min-w-0 flex-col gap-1.5 px-3.5 pt-2.5 pb-3 sm:px-5 sm:pt-3 sm:pb-3.5" aria-label="制作配方">
             <div class="flex min-h-7 flex-wrap items-center justify-between gap-2">
               <div class="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 <span>制作配方</span>
@@ -598,14 +601,7 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
               </Show>
             </div>
 
-            <Show
-              when={activeRecipe()}
-              fallback={
-                <div class="flex min-h-14 flex-1 items-center justify-center rounded-md bg-muted/30 px-3 py-3 text-xs text-muted-foreground">
-                  该物品无法通过制作获得
-                </div>
-              }
-            >
+            <Show when={activeRecipe()}>
               {(recipe) => (
                 <>
                   {/* 当前选中职业配方概览 + 实时汇总价 */}
@@ -701,10 +697,12 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
                 </>
               )}
             </Show>
-          </section>
+            </section>
+          </Show>
 
-          {/* 右列：可用于合成的下游产物（紧凑单行 + 顶部迷你筛选/翻页） */}
-          <section class="flex min-w-0 flex-col gap-1.5 px-4 pt-3 pb-3.5 sm:px-5" aria-label="可用于合成">
+          {/* 右列：可用于合成的下游产物（仅存在下游产物时渲染，无下游产物时隐藏避免空白占位） */}
+          <Show when={hasUses()}>
+            <section class="flex min-w-0 flex-col gap-1.5 px-3.5 pt-2.5 pb-3 sm:px-5 sm:pt-3 sm:pb-3.5" aria-label="可用于合成">
             <div class="flex min-h-7 items-center justify-between gap-2">
               <div class="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 <span>可用于合成</span>
@@ -752,14 +750,6 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
               </div>
             </div>
 
-            <Show
-              when={hasUses()}
-              fallback={
-                <div class="flex min-h-14 flex-1 items-center justify-center rounded-md bg-muted/30 px-3 py-3 text-xs text-muted-foreground">
-                  暂不用于合成其他物品
-                </div>
-              }
-            >
               <Show when={usesMarket.error() && usesMarket.data() === undefined}>
                 <div class="flex flex-wrap items-center justify-between gap-1 rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground" role="status">
                   <span>产物行情暂时无法加载</span>
@@ -801,8 +791,8 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
                   </For>
                 </ul>
               </Show>
-            </Show>
-          </section>
+            </section>
+          </Show>
         </div>
       </Card>
     </Show>

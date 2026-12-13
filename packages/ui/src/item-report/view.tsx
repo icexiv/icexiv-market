@@ -146,8 +146,10 @@ export interface ItemReportViewProps {
   itemActions?: () => JSX.Element
   actions?: (compact: boolean) => JSX.Element
   refreshAction?: () => JSX.Element
-  /** 位于 Sticky Header 下方、HQ/NQ 统计卡上方的网页端补充区（来源小卡与两列配方关联） */
+  /** 位于 Sticky Header 下方、HQ/NQ 统计卡上方的网页端补充区（来源小卡等） */
   beforeStats?: () => JSX.Element
+  /** 制作配方与下游产物关联区：桌面端位于统计卡上方，移动端排在价格统计卡下方以优先露出首屏价格 */
+  relationsSlot?: () => JSX.Element
   /** NPC 金币商店参考价，用于在挂单成交分布图上绘制红色虚线 */
   npcPrice?: number | null
 }
@@ -388,8 +390,8 @@ export function ItemReportView(props: ItemReportViewProps) {
 
   const itemTitle = () => (
     <h1 class={`min-w-0 truncate font-semibold tracking-tight transition-[font-size] duration-300 ${isScrolled()
-      ? `text-base ${hasItemActions() ? 'max-[440px]:col-start-3 max-[440px]:row-start-1' : ''}`
-      : 'text-xl sm:text-2xl'}`}
+      ? 'text-base'
+      : 'text-lg sm:text-2xl'}`}
       title={hasItemActions() ? props.item.name : undefined}>
       {props.item.name}
     </h1>
@@ -421,7 +423,7 @@ export function ItemReportView(props: ItemReportViewProps) {
     : <span class="text-xs text-muted-foreground">{scope()}</span>
 
   return (
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8" data-item-report data-quality={qualityFilter()}>
+    <div class="mx-auto max-w-7xl px-3 py-3 sm:px-6 sm:py-6 lg:px-8 md:py-8" data-item-report data-quality={qualityFilter()}>
       {/* Sentinel: Intersection Observer 监听此元素是否离开视口 */}
       <div ref={sentinelRef} class="h-px -mt-px" />
 
@@ -429,99 +431,136 @@ export function ItemReportView(props: ItemReportViewProps) {
       <div
         class={
           (props.sticky ? 'sticky top-14 z-40 ' : '') +
-          '-mx-4 items-center gap-x-2 px-4 transition-[height,background-color,box-shadow,backdrop-filter] duration-300 sm:-mx-6 sm:gap-x-3 sm:px-6 lg:-mx-8 lg:px-8 ' +
+          '-mx-3 px-3 transition-[height,background-color,box-shadow,backdrop-filter] duration-300 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8 ' +
           (hasItemActions()
-            ? 'grid grid-cols-[auto_auto_minmax(0,1fr)_auto] gap-y-1.5 md:flex '
-            : 'flex ') +
-          (isScrolled() ? `h-14 bg-background/80 py-2 shadow-sm backdrop-blur-md ${hasItemActions() ? 'max-[440px]:h-auto max-[440px]:py-1.5' : ''}` :
-            `mb-6 py-3 sm:mb-8 sm:py-4 ${hasItemActions() ? 'min-h-20 md:h-20' : 'h-20'}`)
+            ? (isScrolled()
+                ? 'flex h-13 items-center gap-x-2 bg-background/85 py-1.5 shadow-sm backdrop-blur-md sm:h-14 sm:gap-x-3 sm:py-2'
+                : 'mb-3 flex flex-col gap-2 py-2 sm:mb-6 sm:py-3 md:mb-8 md:h-20 md:flex-row md:items-center md:gap-x-3 md:py-4')
+            : ('flex items-center gap-x-2 sm:gap-x-3 ' + (isScrolled() ? 'h-14 bg-background/80 py-2 shadow-sm backdrop-blur-md' : 'mb-6 h-20 py-3 sm:mb-8 sm:py-4')))
         }
       >
-        {/* 返回按钮 */}
-        {props.backLink}
-
-        {/* 物品图标 */}
-        <ItemIcon
-          urls={getIconUrl(props.item.icon)}
-          class={
-            'rounded flex-shrink-0 transition-all duration-300 ' +
-            (isScrolled() ? 'h-6 w-6' : 'h-10 w-10')
-          }
-        />
-
         <Show when={hasItemActions()} fallback={
-          <div class="min-w-0 flex-1">
-            <div class="flex items-center gap-1 sm:gap-2">
-              {itemTitle()}
-              <div class="flex shrink-0 items-center gap-0.5">
-                {copyName()}
-                <ItemSourceLinks itemId={props.itemId} itemName={props.item.name} compact={isScrolled()} />
-              </div>
-              <div class="min-w-2 flex-1 sm:min-w-4" />
-              <div class={`hidden shrink-0 transition-all duration-300 sm:block ${isScrolled() ? 'w-0 opacity-0' : 'opacity-100'}`}>
-                <Show when={stats()?.lastUploadTime}>{updated =>
-                  <p class="text-sm whitespace-nowrap text-muted-foreground">更新于 {formatTime(updated())}</p>
-                }</Show>
-              </div>
-              <div class="hidden shrink-0 items-center gap-1.5 sm:flex">
-                {qualityToggle()}
-                {scopeAction()}
-                {props.refreshAction?.()}
-              </div>
-            </div>
-            <div class={`flex items-center gap-2 overflow-hidden transition-all duration-300 ${isScrolled() ? 'h-0 opacity-0' : 'mt-1 h-5'}`}
-              inert={isScrolled()}
-            >
-              <span class="text-sm text-muted-foreground">#{itemId()}</span>
-              <div class="flex-1" />
-              <div class="flex items-center gap-1.5 sm:hidden">
-                {qualityToggle()}
-                {scopeAction()}
-              </div>
-            </div>
-          </div>
-        }>
-          <div class={`col-start-3 row-start-1 min-w-0 md:flex-1 ${isScrolled() ? 'max-[440px]:contents' : 'col-span-2'}`}>
-            <div class={`flex min-w-0 items-center gap-1 sm:gap-1.5 ${isScrolled() ? 'max-[440px]:contents' : ''}`}>
-              {itemTitle()}
-              <div class={`flex shrink-0 items-center gap-1 ${isScrolled() ? 'max-[440px]:col-span-full max-[440px]:row-start-2 max-[440px]:justify-end' : ''}`}>
-                {copyName()}
-                <Show when={isScrolled()}>
-                  <div class="flex shrink-0 items-center" role="group" aria-label="物品资料链接">
-                    <ItemSourceLinks itemId={props.itemId} itemName={props.item.name} compact />
-                  </div>
-                </Show>
-                {props.itemActions?.()}
-              </div>
-            </div>
-            <Show when={!isScrolled()}>
-              <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-                <span class="shrink-0 tabular-nums">#{itemId()}</span>
-                <Show when={stats()?.lastUploadTime}>{updated =>
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span class="min-w-0 truncate">更新于 {formatTime(updated())}</span>
-                  </>
-                }</Show>
-                <div class="flex shrink-0 items-center gap-0.5" role="group" aria-label="物品资料链接">
-                  <ItemSourceLinks itemId={props.itemId} itemName={props.item.name} compact />
+          <>
+            {/* 返回按钮 */}
+            {props.backLink}
+
+            {/* 物品图标 */}
+            <ItemIcon
+              urls={getIconUrl(props.item.icon)}
+              class={
+                'rounded flex-shrink-0 transition-all duration-300 ' +
+                (isScrolled() ? 'h-6 w-6' : 'h-10 w-10')
+              }
+            />
+
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1 sm:gap-2">
+                {itemTitle()}
+                <div class="flex shrink-0 items-center gap-0.5">
+                  {copyName()}
+                  <ItemSourceLinks itemId={props.itemId} itemName={props.item.name} compact={isScrolled()} />
+                </div>
+                <div class="min-w-2 flex-1 sm:min-w-4" />
+                <div class={`hidden shrink-0 transition-all duration-300 sm:block ${isScrolled() ? 'w-0 opacity-0' : 'opacity-100'}`}>
+                  <Show when={stats()?.lastUploadTime}>{updated =>
+                    <p class="text-sm whitespace-nowrap text-muted-foreground">更新于 {formatTime(updated())}</p>
+                  }</Show>
+                </div>
+                <div class="hidden shrink-0 items-center gap-1.5 sm:flex">
+                  {qualityToggle()}
+                  {scopeAction()}
+                  {props.refreshAction?.()}
                 </div>
               </div>
-            </Show>
+              <div class={`flex items-center gap-2 overflow-hidden transition-all duration-300 ${isScrolled() ? 'h-0 opacity-0' : 'mt-1 h-5'}`}
+                inert={isScrolled()}
+              >
+                <span class="text-sm text-muted-foreground">#{itemId()}</span>
+                <div class="flex-1" />
+                <div class="flex items-center gap-1.5 sm:hidden">
+                  {qualityToggle()}
+                  {scopeAction()}
+                </div>
+              </div>
+            </div>
+          </>
+        }>
+          {/* 第一行（桌面端作为主信息区，移动端为返回+图标+名称+收藏） */}
+          <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
+            {props.backLink}
+            <ItemIcon
+              urls={getIconUrl(props.item.icon)}
+              class={
+                'rounded flex-shrink-0 transition-all duration-300 ' +
+                (isScrolled() ? 'h-6 w-6' : 'h-9 w-9 sm:h-10 sm:w-10')
+              }
+            />
+            <div class="min-w-0 flex-1">
+              <div class="flex min-w-0 items-center gap-1 sm:gap-1.5">
+                {itemTitle()}
+                <div class="flex shrink-0 items-center gap-0.5 sm:gap-1">
+                  {copyName()}
+                  <Show when={isScrolled()}>
+                    <div class="hidden shrink-0 items-center md:flex" role="group" aria-label="物品资料链接">
+                      <ItemSourceLinks itemId={props.itemId} itemName={props.item.name} compact />
+                    </div>
+                  </Show>
+                  <div class="hidden md:flex">{props.itemActions?.()}</div>
+                </div>
+              </div>
+              <Show when={!isScrolled()}>
+                <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                  <span class="shrink-0 tabular-nums">#{itemId()}</span>
+                  <Show when={stats()?.lastUploadTime}>{updated =>
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span class="min-w-0 truncate">更新于 {formatTime(updated())}</span>
+                    </>
+                  }</Show>
+                  <div class="hidden shrink-0 items-center gap-0.5 md:flex" role="group" aria-label="物品资料链接">
+                    <ItemSourceLinks itemId={props.itemId} itemName={props.item.name} compact />
+                  </div>
+                </div>
+              </Show>
+            </div>
+            {/* 移动端将收藏按钮右对齐在标题行末端，避免挤压标题或落单 */}
+            <div class="flex shrink-0 items-center gap-1 md:hidden">
+              {props.itemActions?.()}
+              <Show when={isScrolled()}>{props.refreshAction?.()}</Show>
+            </div>
           </div>
-          {/* 窄屏将行情操作放到物品信息下方，桌面则保持右对齐。 */}
-          <div class={`ml-auto flex min-w-0 shrink-0 items-center gap-2 ${isScrolled() ? 'col-start-4 row-start-1' : 'col-span-full row-start-2'}`}>
-            <div class={`${isScrolled() ? 'hidden md:flex' : 'flex'} min-w-0 items-center gap-1.5 md:gap-2`}>
+
+          {/* 移动端次行控制栏（范围 + 品质 + 刷新 左对齐，资料外链右对齐）；桌面端合并为同排右侧操作区 */}
+          <Show when={!isScrolled()}>
+            <div class="flex items-center justify-between gap-2 md:ml-auto md:shrink-0 md:justify-end">
+              <div class="flex min-w-0 items-center gap-1.5 md:gap-2">
+                {scopeAction()}
+                {qualityToggle()}
+                {props.refreshAction?.()}
+              </div>
+              <div class="flex shrink-0 items-center gap-0.5 md:hidden" role="group" aria-label="物品资料链接">
+                <ItemSourceLinks itemId={props.itemId} itemName={props.item.name} compact />
+              </div>
+            </div>
+          </Show>
+          <Show when={isScrolled()}>
+            <div class="hidden shrink-0 items-center gap-2 md:flex">
               {scopeAction()}
               {qualityToggle()}
+              {props.refreshAction?.()}
             </div>
-            {props.refreshAction?.()}
-          </div>
+          </Show>
         </Show>
       </div>
 
       {props.beforeStats?.()}
 
+      <div class="flex flex-col">
+        <Show when={props.relationsSlot}>
+          {(slot) => <div class="order-2 md:order-1">{slot()()}</div>}
+        </Show>
+
+        <div class="order-1 md:order-2">
       <Show
         when={stats()}
         fallback={
@@ -531,7 +570,7 @@ export function ItemReportView(props: ItemReportViewProps) {
               <Show
                 when={!props.market.error}
                 fallback={
-                  <Card class="mb-6">
+                  <Card class="mb-4 sm:mb-6">
                     <CardContent>
                       <EmptyState
                         variant="error"
@@ -543,9 +582,9 @@ export function ItemReportView(props: ItemReportViewProps) {
                   </Card>
                 }
               >
-                <Card class="mb-6" role="status">
+                <Card class="mb-4 sm:mb-6" role="status">
                   <span class="sr-only">加载中</span>
-                  <CardContent class="flex flex-col gap-5 sm:flex-row sm:items-center sm:gap-0 sm:divide-x sm:divide-border">
+                  <CardContent class="flex flex-col gap-4 sm:flex-row sm:items-center sm:gap-0 sm:divide-x sm:divide-border">
                     <div class="min-w-0 flex-1 space-y-3 sm:pr-6">
                       <Skeleton class="h-3 w-28 px-2" />
                       <For each={Array.from({ length: 2 })}>
@@ -567,7 +606,7 @@ export function ItemReportView(props: ItemReportViewProps) {
               </Show>
             }
           >
-            <Card class="mb-6">
+            <Card class="mb-4 sm:mb-6">
               <CardContent>
                 <EmptyState
                   title="暂无市场数据"
@@ -578,14 +617,14 @@ export function ItemReportView(props: ItemReportViewProps) {
           </Show>
         }
       >
-        <Card class="mb-6" data-report-section="stats">
+        <Card class="mb-4 sm:mb-6" data-report-section="stats">
           <CardContent class="flex flex-col gap-3 sm:gap-2">
             {/* 标题与图例占满整卡宽度，右边缘与下方图表卡的图例对齐 */}
             <div class="flex items-center justify-between gap-3">
               <span class="px-2 text-xs font-medium text-muted-foreground">最低挂单 · 挂单与成交分布</span>
               <DistributionLegend showMin={false} npcPrice={props.npcPrice} class="hidden shrink-0 items-center justify-end gap-x-3 text-[10px] text-muted-foreground sm:flex" />
             </div>
-            <div class="flex flex-col gap-5 sm:flex-row sm:items-center sm:gap-0 sm:divide-x sm:divide-border">
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-0 sm:divide-x sm:divide-border">
             {/* 最低挂单 + 价格分布：每个品质一行，双品质时整行可点击选择 */}
             <div class="min-w-0 flex-1 sm:pr-6">
               <Show
@@ -618,7 +657,7 @@ export function ItemReportView(props: ItemReportViewProps) {
             </div>
 
             {/* 日销量 + 挂单数（次要信息） */}
-            <div class="flex shrink-0 gap-8 sm:flex-col sm:gap-3 sm:pl-6">
+            <div class="flex shrink-0 gap-8 border-t border-border/60 pt-3 sm:flex-col sm:gap-3 sm:border-t-0 sm:pt-0 sm:pl-6">
               <div>
                 <div class="text-xs font-medium text-muted-foreground">日销量</div>
                 <div class="mt-1 space-y-1 text-sm tabular-nums">
@@ -665,6 +704,8 @@ export function ItemReportView(props: ItemReportViewProps) {
           </CardContent>
         </Card>
       </Show>
+        </div>
+      </div>
 
       {/* 失败时整区隐藏（错误由统计卡统一呈现）；加载成功但无挂单时
           卡片保留、内容提示无数据，避免页面结构跳动 */}
