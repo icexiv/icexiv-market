@@ -128,6 +128,14 @@ function SubCategoryIconButton(props: {
   iconClass: string
   buttonClass?: string
 }) {
+  const [open, setOpen] = createSignal(false)
+  createEffect(() => {
+    if (!open()) return
+    const close = () => setOpen(false)
+    window.addEventListener('resize', close, { passive: true })
+    onCleanup(() => window.removeEventListener('resize', close))
+  })
+
   const isEmpty = () => props.count === 0
   const tooltipText = () =>
     props.count !== undefined
@@ -135,7 +143,7 @@ function SubCategoryIconButton(props: {
       : props.sub.name
 
   return (
-    <Tooltip openDelay={120} closeDelay={0}>
+    <Tooltip open={open()} onOpenChange={setOpen} openDelay={120} closeDelay={0}>
       <TooltipTrigger
         as={ToggleButton}
         pressed={props.selected}
@@ -588,14 +596,14 @@ export default function ItemsPage() {
 
   return (
     <div class="mx-auto max-w-[1440px] px-4 py-4 sm:px-5 sm:py-5 lg:px-6 lg:py-5">
-      <h1 class="sr-only lg:hidden">交易物品</h1>
+      <h1 class="sr-only xl:hidden">交易物品</h1>
 
-      <div class="lg:grid lg:grid-cols-[360px_minmax(0,1fr)] lg:items-start lg:gap-4">
-        {/* Tier 1 — Desktop (lg+): FFXIV Market Board 4-group 11-column compact sidebar */}
+      <div class="xl:grid xl:grid-cols-[360px_minmax(0,1fr)] xl:items-start xl:gap-4">
+        {/* Tier 1 — Wide Desktop (xl+, >= 1280px): FFXIV Market Board 4-group 11-column compact sidebar */}
         <aside
           data-market-sidebar="desktop"
           aria-label="市场分类与筛选"
-          class="hidden lg:sticky lg:top-[4.25rem] lg:flex lg:max-h-[calc(100dvh-5rem)] lg:flex-col lg:overflow-y-auto lg:rounded-xl lg:border lg:bg-card/95 lg:p-2 lg:shadow-xs"
+          class="hidden xl:sticky xl:top-[4.25rem] xl:flex xl:max-h-[calc(100dvh-5rem)] xl:flex-col xl:overflow-y-auto xl:rounded-xl xl:border xl:bg-card/95 xl:p-2 xl:shadow-xs"
         >
           {/* Sidebar filter input */}
           <div class="relative">
@@ -797,10 +805,10 @@ export default function ItemsPage() {
 
         {/* Main / Right column */}
         <div class="min-w-0">
-          {/* Narrow & Tablet (< lg) category + toolbar controls */}
-          <div class="lg:hidden">
+          {/* Narrow & Medium (< xl, < 1280px) category + toolbar controls */}
+          <div class="xl:hidden">
             <Show when={catalogControlsEnabled()}>
-              {/* Tier 2 — Tablet / Half-screen (md ~ lg, 768px–1023px): Balanced 2-column 4-group 11+ col board + right-col filters (no Tabs) */}
+              {/* Tier 2 — Medium / Tablet / Half-screen (md ~ xl, 768px–1279px): Balanced 2-column 4-group 11+ col board + full-width filter bar */}
               <div
                 data-market-board="tablet"
                 aria-label="市场分类筛选"
@@ -1417,8 +1425,8 @@ export default function ItemsPage() {
             </div>
           </div>
 
-          {/* Desktop (lg+): Clean single-row results header toolbar */}
-          <div class="mb-3 hidden flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-2.5 lg:flex">
+          {/* Wide Desktop (xl+): Clean single-row results header toolbar */}
+          <div class="mb-3 hidden flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-2.5 xl:flex">
             <div class="flex min-w-0 flex-wrap items-center gap-2">
               <h1 class="flex min-w-0 items-center gap-1.5 text-lg font-semibold tracking-tight text-foreground">
                 <Show

@@ -147,8 +147,8 @@ function DesktopRow(props: {
   const cell = () => props.inPanel ? 'p-1.5 text-xs' : undefined
   return (
     <TableRow class="cursor-pointer" onClick={props.onOpen} onAuxClick={props.onOpen}>
-      <TableCell class={props.inPanel ? 'w-[35%]' : 'w-[40%]'}>
-        <div class="flex items-center gap-2">
+      <TableCell class={props.inPanel ? 'w-[35%]' : 'w-[34%]'}>
+        <div class={cn('flex min-w-0 items-center gap-2', !props.inPanel && 'lg:max-w-[340px] xl:max-w-[260px] 2xl:max-w-[360px]')}>
           {props.action()}
           <MarketItemLink itemId={props.itemId} href={props.href} inPanel={props.inPanel} removed={props.removed} />
         </div>
@@ -234,11 +234,11 @@ export function MarketItemList(props: {
         <Table aria-label={props.label} class={props.inPanel ? 'table-fixed' : 'table-fixed lg:table-auto'}>
           <TableHeader>
             <TableRow class="hover:bg-transparent">
-              <TableHead class={props.inPanel ? 'w-[35%]' : 'w-[40%]'}>物品</TableHead>
+              <TableHead class={props.inPanel ? 'w-[35%]' : 'w-[34%]'}>物品</TableHead>
               <TableHead class={props.inPanel ? 'w-[24%]' : undefined}>最低挂单</TableHead>
               <TableHead>均价</TableHead>
               <TableHead>日销量</TableHead>
-              <TableHead class={props.inPanel ? undefined : 'hidden w-[120px] lg:table-cell'}>数据更新</TableHead>
+              <TableHead class={props.inPanel ? undefined : 'hidden w-[92px] lg:table-cell'}>数据更新</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
