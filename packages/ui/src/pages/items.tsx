@@ -17,6 +17,7 @@ import {
   getItemRecipes,
   getMarketGroupForCategory,
   getMarketGroupLabel,
+  getMarketSubCategory,
   getMarketSubCategoryIconUrls,
   getRarityLabel,
   getSortLabel,
@@ -33,8 +34,10 @@ import {
   parseMarketCatalogParams,
   type MarketCatalogFilter,
   type MarketCategoryGroup,
+  type MarketConcreteGroup,
   type MarketRarity,
   type MarketSortKey,
+  type MarketSubCategory,
 } from '@xiv-market/shared'
 import { Button } from '../button'
 import { EmptyState } from '../empty-state'
@@ -53,8 +56,15 @@ import { ItemFavoriteSplitButton } from '../personal-market/favorite-controls'
 
 const PAGE_SIZE = 20
 
+const MARKET_BOARD_GROUPS: readonly { id: MarketConcreteGroup; label: string }[] = [
+  { id: 'weapon', label: '武器' },
+  { id: 'armor', label: '防具' },
+  { id: 'item', label: '物品' },
+  { id: 'housing', label: '房屋' },
+]
+
 const filterChipVariants = cva(
-  'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50',
+  'inline-flex cursor-pointer items-center gap-1.5 rounded-md border text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50',
   {
     variants: {
       tone: {
@@ -67,12 +77,88 @@ const filterChipVariants = cva(
         rare:
           'border-[#bdd6fa] bg-[#eef5ff] text-[#255ec2] hover:border-[#7eaef2] hover:bg-[#dfecff] data-[pressed]:border-[#255ec2] data-[pressed]:bg-[#255ec2] data-[pressed]:text-white',
       },
+      size: {
+        default: 'h-8 px-2.5',
+        compact: 'h-7 px-2',
+      },
     },
     defaultVariants: {
       tone: 'neutral',
+      size: 'default',
     },
   },
 )
+
+function FilterListIcon(props: { class?: string }) {
+  return (
+    <svg
+      class={cn('pointer-events-none size-4 text-muted-foreground', props.class)}
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 6h18" />
+      <path d="M7 12h10" />
+      <path d="M10 18h4" />
+    </svg>
+  )
+}
+
+function SubCategoryIconButton(props: {
+  sub: MarketSubCategory
+  selected: boolean
+  dimmed?: boolean
+  count?: number
+  onToggle: (pressed: boolean) => void
+  iconClass: string
+  buttonClass?: string
+}) {
+  const isEmpty = () => props.count === 0
+  const tooltipText = () =>
+    props.count !== undefined
+      ? `${props.sub.name} · ${props.count.toLocaleString()} 件`
+      : props.sub.name
+
+  return (
+    <Tooltip openDelay={120} closeDelay={0}>
+      <TooltipTrigger
+        as={ToggleButton}
+        pressed={props.selected}
+        onChange={props.onToggle}
+        data-cat-id={props.sub.id}
+        data-cat-group={props.sub.group}
+        aria-label={tooltipText()}
+        class={cn(
+          'inline-flex aspect-square w-full cursor-pointer items-center justify-center rounded-[5px] transition-[background-color,box-shadow,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+          props.selected
+            ? 'bg-background opacity-100 ring-2 ring-primary shadow-xs'
+            : cn(
+                'hover:bg-background/85',
+                isEmpty()
+                  ? 'opacity-35 hover:opacity-75'
+                  : props.dimmed
+                    ? 'opacity-65 hover:opacity-100'
+                    : 'opacity-90 hover:opacity-100',
+              ),
+          props.buttonClass,
+        )}
+      >
+        <ItemIcon
+          urls={getMarketSubCategoryIconUrls(props.sub.icon)}
+          class={cn('shrink-0 rounded-[4px]', props.iconClass)}
+        />
+      </TooltipTrigger>
+      <TooltipPortal>
+        <TooltipContent>{tooltipText()}</TooltipContent>
+      </TooltipPortal>
+    </Tooltip>
+  )
+}
 
 function rarityChipTone(rarity: MarketRarity): 'neutral' | 'common' | 'uncommon' | 'rare' {
   if (rarity === '1') return 'common'
@@ -159,7 +245,8 @@ export default function ItemsPage() {
   const [ilvlMinDraft, setIlvlMinDraft] = createSignal(initial.filter.ilvlMin ? String(initial.filter.ilvlMin) : '')
   const [ilvlMaxDraft, setIlvlMaxDraft] = createSignal(initial.filter.ilvlMax ? String(initial.filter.ilvlMax) : '')
 
-  let searchInput: HTMLInputElement | undefined
+  let desktopSearchInput: HTMLInputElement | undefined
+  let mobileSearchInput: HTMLInputElement | undefined
   let searchTimer: number | undefined
   let ilvlTimer: number | undefined
   onCleanup(() => {
@@ -328,8 +415,7 @@ export default function ItemsPage() {
 
   const selectedSubCategory = createMemo(() => {
     const cat = filter().category
-    if (cat === null) return null
-    return activeSubCategories().find((sub) => sub.id === cat) ?? null
+    return cat !== null ? (getMarketSubCategory(cat) ?? null) : null
   })
 
   const matchedItems = createMemo(() => {
@@ -394,313 +480,205 @@ export default function ItemsPage() {
   }
 
   return (
-    <div class="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+    <div class="mx-auto max-w-[1440px] px-4 py-5 sm:px-6 sm:py-6 lg:px-6 lg:py-5">
       <PageHeader
         title="交易物品"
         description="按市场分类、稀有度与装等浏览可交易物品并查看实时行情。"
-        class="mb-5 sm:mb-6"
+        class="mb-4 sm:mb-5 lg:hidden"
       />
 
-      {/* Row 1: Market category group tabs + FFXIV market board subcategory icon strip */}
-      <Show when={catalogControlsEnabled()}>
-        <div class="mb-3 space-y-2">
-          <Tabs
-            value={filter().group}
-            onChange={(value) => {
-              const next = value as MarketCategoryGroup
-              if (next !== filter().group) updateFilter({ group: next })
-            }}
-          >
-            <TabsList aria-label="市场大类" class="w-full justify-between sm:w-fit sm:justify-start">
-              <For each={MARKET_CATEGORY_GROUPS}>
-                {(grp) => (
-                  <TabsTrigger value={grp.id} class="flex-1 cursor-pointer gap-1.5 px-2.5 sm:flex-none sm:px-3">
-                    <span>{grp.label}</span>
-                    <Show when={groupCounts()}>
-                      {(counts) => (
-                        <span class="hidden text-xs font-normal text-muted-foreground tabular-nums sm:inline">
-                          {counts()[grp.id].toLocaleString()}
-                        </span>
-                      )}
-                    </Show>
-                  </TabsTrigger>
-                )}
-              </For>
-            </TabsList>
-          </Tabs>
+      <div class="lg:grid lg:grid-cols-[344px_minmax(0,1fr)] lg:items-start lg:gap-5">
+        {/* Desktop (lg+): FFXIV Market Board 4-group 10-column sidebar */}
+        <aside
+          data-market-sidebar="desktop"
+          aria-label="市场分类与筛选"
+          class="hidden lg:sticky lg:top-[4.25rem] lg:flex lg:max-h-[calc(100dvh-5rem)] lg:flex-col lg:overflow-y-auto lg:rounded-xl lg:border lg:bg-card/95 lg:p-2.5 lg:shadow-xs"
+        >
+          {/* Sidebar filter input */}
+          <div class="relative">
+            <FilterListIcon class="absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <Input
+              ref={(el) => { desktopSearchInput = el }}
+              type="text"
+              aria-label="筛选当前列表（名称或 ID）"
+              placeholder="筛选当前列表（名称 / ID）..."
+              value={queryDraft()}
+              onInput={(e) => setSearch(e.currentTarget.value)}
+              onCompositionStart={() => {
+                setIsComposing(true)
+                window.clearTimeout(searchTimer)
+              }}
+              onCompositionEnd={(e) => {
+                setIsComposing(false)
+                setSearch(e.currentTarget.value)
+              }}
+              class="h-8.5 pl-8.5 pr-7.5 text-sm"
+            />
+            <Show when={queryDraft()}>
+              <button
+                type="button"
+                class="absolute right-1.5 top-1/2 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                onClick={() => {
+                  setSearch('')
+                  desktopSearchInput?.focus()
+                }}
+                aria-label="清除列表筛选"
+                title="清除列表筛选"
+              >
+                <svg class="size-3.5" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M18 6 6 18" />
+                  <path d="m6 6 12 12" />
+                </svg>
+              </button>
+            </Show>
+          </div>
 
-          <Show when={filter().group !== 'all'}>
-            <div
-              role="group"
-              aria-label={`${getMarketGroupLabel(filter().group)}子分类`}
-              class="inline-flex w-fit max-w-full flex-col rounded-lg border bg-muted/40 p-1.5 sm:p-2"
-            >
-              {/* 固定高度状态行：零垂直位移展示当前选中子类名与件数，移动端点击时手指不遮挡 */}
-              <div class="mb-1.5 flex h-5 min-w-0 items-center justify-between gap-3 border-b border-border/50 px-0.5 pb-1">
-                <div class="flex min-w-0 items-center gap-1.5 text-xs">
-                  <Show
-                    when={selectedSubCategory()}
-                    fallback={
-                      <>
-                        <span class="truncate text-muted-foreground">
-                          全部{getMarketGroupLabel(filter().group)}
-                        </span>
-                        <Show when={groupCounts()}>
-                          {(counts) => (
-                            <span class="shrink-0 text-muted-foreground/80 tabular-nums">
-                              · {counts()[filter().group].toLocaleString()} 件
-                            </span>
-                          )}
-                        </Show>
-                      </>
-                    }
-                  >
-                    {(sub) => {
-                      const subCount = () => {
-                        const counts = catalogCounts()
-                        return counts ? (counts.subCategories.get(sub().id) ?? 0) : undefined
-                      }
-                      return (
-                        <>
-                          <span class="truncate font-medium text-foreground">{sub().name}</span>
-                          <Show when={subCount() !== undefined}>
-                            <span class="shrink-0 text-muted-foreground tabular-nums">
-                              · {subCount()!.toLocaleString()} 件
-                            </span>
-                          </Show>
-                        </>
-                      )
-                    }}
-                  </Show>
-                </div>
-                <Show when={filter().category !== null}>
-                  <button
-                    type="button"
-                    onClick={() => updateFilter({ category: null })}
-                    class="inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 rounded px-1.5 text-xs text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
-                    aria-label="重置子分类筛选"
-                  >
-                    <span>重置</span>
-                  </button>
-                </Show>
-              </div>
-
-              <div class="flex flex-wrap items-center gap-1 lg:gap-0.5">
+          {/* 4-group 10-column pure icon matrix */}
+          <Show when={catalogControlsEnabled()}>
+            <div class="mt-2.5">
+              <div class="mb-1.5 flex h-6 items-center justify-between gap-2 px-0.5">
+                <span class="text-xs font-semibold text-foreground/90">分类筛选</span>
                 <ToggleButton
-                  pressed={filter().category === null}
+                  pressed={filter().group === 'all' && filter().category === null}
                   onChange={() => {
-                    if (filter().category !== null) updateFilter({ category: null })
+                    if (filter().group !== 'all' || filter().category !== null) {
+                      updateFilter({ group: 'all', category: null })
+                    }
                   }}
                   class={cn(
-                    'inline-flex h-8 shrink-0 cursor-pointer items-center justify-center rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:h-7.5',
-                    filter().category === null
-                      ? 'bg-background text-foreground ring-1 ring-border shadow-2xs'
-                      : 'text-muted-foreground hover:bg-background/70 hover:text-foreground',
+                    'inline-flex h-6 shrink-0 cursor-pointer items-center rounded px-2 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    filter().group === 'all' && filter().category === null
+                      ? 'bg-secondary font-medium text-foreground ring-1 ring-border'
+                      : 'text-muted-foreground hover:bg-accent hover:text-foreground',
                   )}
                 >
                   全部
                 </ToggleButton>
+              </div>
 
-                <For each={activeSubCategories()}>
-                  {(sub) => {
-                    const selected = () => filter().category === sub.id
-                    const count = () => {
-                      const counts = catalogCounts()
-                      return counts ? (counts.subCategories.get(sub.id) ?? 0) : undefined
+              <div class="space-y-1.5">
+                <For each={MARKET_BOARD_GROUPS}>
+                  {(grp) => {
+                    const subs = getSubCategoriesForGroup(grp.id)
+                    const isWholeGroupSelected = () =>
+                      filter().group === grp.id && filter().category === null
+                    const activeSubInGroup = () => {
+                      const sub = selectedSubCategory()
+                      return sub && sub.group === grp.id ? sub : null
                     }
-                    const isEmpty = () => count() === 0
-                    const tooltipText = () =>
-                      count() !== undefined
-                        ? `${sub.name} · ${count()!.toLocaleString()} 件`
-                        : sub.name
+                    const isOtherGroupActive = () =>
+                      filter().group !== 'all' && filter().group !== grp.id
 
                     return (
-                      <>
-                        <Show when={filter().group === 'weapon' && sub.id === 19}>
-                          <span
-                            class="mx-0.5 hidden h-5 w-px shrink-0 bg-border sm:inline-block"
-                            aria-hidden="true"
-                          />
-                        </Show>
-                        <Tooltip openDelay={150} closeDelay={0}>
-                          <TooltipTrigger
-                            as={ToggleButton}
-                            pressed={selected()}
-                            onChange={(pressed: boolean) => {
-                              const nextCat = pressed ? sub.id : null
-                              if (nextCat !== filter().category) updateFilter({ category: nextCat })
-                            }}
-                            aria-label={tooltipText()}
-                            class={cn(
-                              'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:size-7.5',
-                              selected()
-                                ? 'bg-background opacity-100 ring-2 ring-primary/80 shadow-xs'
-                                : cn(
-                                    'hover:bg-background/80',
-                                    isEmpty() ? 'opacity-35 hover:opacity-75' : 'opacity-70 hover:opacity-100',
-                                  ),
+                      <div
+                        class={cn(
+                          'rounded-lg border p-1.5 transition-colors',
+                          isWholeGroupSelected()
+                            ? 'border-primary/45 bg-primary/[0.04]'
+                            : 'border-border/70 bg-muted/35',
+                        )}
+                      >
+                        <ToggleButton
+                          pressed={isWholeGroupSelected()}
+                          onChange={(pressed) => {
+                            if (pressed) {
+                              updateFilter({ group: grp.id, category: null })
+                            } else {
+                              updateFilter({ group: 'all', category: null })
+                            }
+                          }}
+                          data-board-group-header={grp.id}
+                          class={cn(
+                            'mb-1 flex h-6 w-full cursor-pointer items-center justify-between gap-2 rounded px-1 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                            isWholeGroupSelected()
+                              ? 'bg-primary/12 font-semibold text-primary'
+                              : activeSubInGroup()
+                                ? 'font-semibold text-foreground hover:bg-background/70'
+                                : 'font-medium text-muted-foreground hover:bg-background/70 hover:text-foreground',
+                          )}
+                        >
+                          <span class="flex min-w-0 items-center gap-1">
+                            <span class="shrink-0">{grp.label}</span>
+                            <Show when={activeSubInGroup()}>
+                              {(sub) => (
+                                <span class="truncate font-normal text-muted-foreground">
+                                  · {sub().name}
+                                </span>
+                              )}
+                            </Show>
+                          </span>
+                          <Show when={groupCounts()}>
+                            {(counts) => (
+                              <span
+                                class={cn(
+                                  'shrink-0 text-[11px] font-normal tabular-nums',
+                                  isWholeGroupSelected() ? 'text-primary/80' : 'text-muted-foreground/80',
+                                )}
+                              >
+                                {counts()[grp.id].toLocaleString()}
+                              </span>
                             )}
-                          >
-                            <ItemIcon
-                              urls={getMarketSubCategoryIconUrls(sub.icon)}
-                              class="size-6 shrink-0 rounded-[4px] lg:size-5.5"
-                            />
-                          </TooltipTrigger>
-                          <TooltipPortal>
-                            <TooltipContent>{tooltipText()}</TooltipContent>
-                          </TooltipPortal>
-                        </Tooltip>
-                      </>
+                          </Show>
+                        </ToggleButton>
+
+                        <div
+                          role="group"
+                          aria-label={`${grp.label}子分类`}
+                          data-board-group={grp.id}
+                          class="grid grid-cols-10 gap-0.5"
+                        >
+                          <For each={subs}>
+                            {(sub) => {
+                              const count = () => {
+                                const counts = catalogCounts()
+                                return counts ? (counts.subCategories.get(sub.id) ?? 0) : undefined
+                              }
+                              return (
+                                <SubCategoryIconButton
+                                  sub={sub}
+                                  selected={filter().category === sub.id}
+                                  dimmed={filter().category !== null || isOtherGroupActive()}
+                                  count={count()}
+                                  onToggle={(pressed) => {
+                                    if (pressed) {
+                                      updateFilter({ category: sub.id })
+                                    } else {
+                                      updateFilter({ group: 'all', category: null })
+                                    }
+                                  }}
+                                  iconClass="size-6"
+                                />
+                              )
+                            }}
+                          </For>
+                        </div>
+                      </div>
                     )
                   }}
                 </For>
               </div>
             </div>
           </Show>
-        </div>
-      </Show>
 
-      {/* Row 2: Compact list filter toolbar + sort + orthogonal filters toggle + count/refresh */}
-      <div class="mb-3 flex flex-col gap-2.5">
-        <div class="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
-          <div class="grid grid-cols-[minmax(0,1fr)_auto] gap-2 sm:flex sm:flex-wrap sm:items-center">
-            <div class="relative col-span-2 min-w-0 sm:w-64 md:w-72">
-              <svg
-                class="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
-                xmlns="http://www.w3.org/2000/svg"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M3 6h18" />
-                <path d="M7 12h10" />
-                <path d="M10 18h4" />
-              </svg>
-              <Input
-                ref={(el) => { searchInput = el }}
-                type="text"
-                aria-label="筛选当前列表（名称或 ID）"
-                placeholder="筛选当前列表（名称 / ID）..."
-                value={queryDraft()}
-                onInput={(e) => setSearch(e.currentTarget.value)}
-                onCompositionStart={() => {
-                  setIsComposing(true)
-                  window.clearTimeout(searchTimer)
-                }}
-                onCompositionEnd={(e) => {
-                  setIsComposing(false)
-                  setSearch(e.currentTarget.value)
-                }}
-                class="h-9 scroll-mt-16 pl-8.5 pr-8 text-sm"
-              />
-              <Show when={queryDraft()}>
+          {/* Desktop orthogonal filters inside sidebar */}
+          <div class="mt-2.5 space-y-2 border-t border-border/60 pt-2.5">
+            <div class="flex h-5 items-center justify-between px-0.5">
+              <span class="text-xs font-semibold text-foreground/90">筛选条件</span>
+              <Show when={hasAnyMarketFilter(filter())}>
                 <button
                   type="button"
-                  class="absolute right-1.5 top-1/2 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-                  onClick={() => {
-                    setSearch('')
-                    searchInput?.focus()
-                  }}
-                  aria-label="清除列表筛选"
-                  title="清除列表筛选"
+                  onClick={resetAllFilters}
+                  class="cursor-pointer text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
                 >
-                  <svg class="size-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M18 6 6 18" />
-                    <path d="m6 6 12 12" />
-                  </svg>
+                  重置全部
                 </button>
               </Show>
             </div>
 
-            <Select<MarketSortKey>
-              options={sortOptions()}
-              value={filter().sort}
-              onChange={(value) => {
-                const nextSort = value ?? 'default'
-                if (nextSort !== filter().sort) updateFilter({ sort: nextSort })
-              }}
-              itemComponent={(props) => (
-                <SelectItem item={props.item}>{getSortLabel(props.item.rawValue)}</SelectItem>
-              )}
-            >
-              <SelectTrigger aria-label="排序方式" class="h-9 w-full justify-between sm:w-40">
-                <SelectValue<MarketSortKey>>
-                  {(state) => getSortLabel(state.selectedOption() ?? 'default')}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPortal>
-                <SelectContent />
-              </SelectPortal>
-            </Select>
-
-            <ToggleButton
-              pressed={filtersOpen()}
-              onChange={setFiltersOpen}
-              aria-label={filtersOpen() ? '收起筛选面板' : '展开筛选面板'}
-              class={cn(
-                'inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-3 text-sm font-medium whitespace-nowrap shadow-xs transition-colors outline-none',
-                'focus-visible:ring-2 focus-visible:ring-ring',
-                !filtersOpen() && advancedCount() > 0
-                  ? 'border-foreground/25 bg-accent/70 text-foreground hover:bg-accent'
-                  : 'border-input bg-background text-foreground hover:bg-accent',
-              )}
-            >
-              <span>{filtersOpen() ? '收起筛选' : '筛选'}</span>
-              <Show when={!filtersOpen() && advancedCount() > 0}>
-                <span class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[11px] font-semibold text-primary-foreground tabular-nums">
-                  {advancedCount()}
-                </span>
-              </Show>
-              <svg
-                class={cn(
-                  'size-3.5 text-muted-foreground motion-safe:transition-transform motion-safe:duration-200',
-                  filtersOpen() && 'rotate-180',
-                )}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="m6 9 6 6 6-6" />
-              </svg>
-            </ToggleButton>
-          </div>
-
-          <div class="flex shrink-0 items-center justify-between gap-2 lg:justify-end">
-            <Show when={matchedItems()} fallback={<span />}>
-              {(items) => (
-                <span class="text-xs text-muted-foreground tabular-nums sm:text-sm">
-                  共 {items().length.toLocaleString()} 个物品
-                </span>
-              )}
-            </Show>
-            <RefreshButton loading={refreshing()} onClick={handleRefresh} />
-          </div>
-        </div>
-
-        {/* Collapsible orthogonal filter panel: rarity / ilvl / attributes */}
-        <div
-          class="grid motion-safe:transition-[grid-template-rows,opacity] motion-safe:duration-200 motion-safe:ease-out"
-          classList={{
-            'grid-rows-[1fr] opacity-100': filtersOpen(),
-            'grid-rows-[0fr] opacity-0': !filtersOpen(),
-          }}
-          inert={!filtersOpen()}
-          aria-hidden={!filtersOpen() ? 'true' : undefined}
-        >
-          <div class="min-h-0 overflow-hidden">
-            <div class="flex flex-wrap items-center gap-x-5 gap-y-2.5 rounded-lg border bg-card/60 px-3.5 py-2.5">
-              {/* Rarity */}
-              <Show when={showRarity()}>
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <span class="mr-1 text-xs font-medium text-muted-foreground">稀有度</span>
+            <Show when={showRarity()}>
+              <div class="flex items-center gap-1.5">
+                <span class="w-10 shrink-0 text-xs text-muted-foreground">稀有度</span>
+                <div class="flex flex-wrap items-center gap-1">
                   <For each={MARKET_RARITIES}>
                     {(opt) => {
                       const pressed = () => filter().rarity === opt.value
@@ -712,13 +690,10 @@ export default function ItemsPage() {
                               opt.value === 'all' ? 'all' : isPressed ? opt.value : 'all'
                             if (nextRarity !== filter().rarity) updateFilter({ rarity: nextRarity })
                           }}
-                          class={filterChipVariants({ tone: rarityChipTone(opt.value) })}
+                          class={filterChipVariants({ tone: rarityChipTone(opt.value), size: 'compact' })}
                         >
                           <Show when={opt.value !== 'all'}>
-                            <span
-                              class="size-1.5 rounded-full bg-current"
-                              aria-hidden="true"
-                            />
+                            <span class="size-1.5 rounded-full bg-current" aria-hidden="true" />
                           </Show>
                           <span>{opt.shortLabel}</span>
                         </ToggleButton>
@@ -726,12 +701,13 @@ export default function ItemsPage() {
                     }}
                   </For>
                 </div>
-              </Show>
+              </div>
+            </Show>
 
-              {/* Item level range */}
-              <Show when={showIlvl()}>
+            <Show when={showIlvl()}>
+              <div class="flex items-center gap-1.5">
+                <span class="w-10 shrink-0 text-xs text-muted-foreground">品级</span>
                 <div class="flex items-center gap-1.5">
-                  <span class="mr-1 text-xs font-medium text-muted-foreground">品级</span>
                   <Input
                     type="text"
                     inputmode="numeric"
@@ -743,7 +719,7 @@ export default function ItemsPage() {
                       setIlvlMinDraft(val)
                       scheduleIlvlUpdate(val, ilvlMaxDraft())
                     }}
-                    class="h-8 w-18 px-2 text-center text-xs tabular-nums"
+                    class="h-7 w-20 px-2 text-center text-xs tabular-nums"
                   />
                   <span class="text-xs text-muted-foreground" aria-hidden="true">–</span>
                   <Input
@@ -757,20 +733,21 @@ export default function ItemsPage() {
                       setIlvlMaxDraft(val)
                       scheduleIlvlUpdate(ilvlMinDraft(), val)
                     }}
-                    class="h-8 w-18 px-2 text-center text-xs tabular-nums"
+                    class="h-7 w-20 px-2 text-center text-xs tabular-nums"
                   />
                 </div>
-              </Show>
+              </div>
+            </Show>
 
-              {/* Market attributes */}
-              <div class="flex flex-wrap items-center gap-1.5">
-                <span class="mr-1 text-xs font-medium text-muted-foreground">属性</span>
+            <div class="flex items-center gap-1.5">
+              <span class="w-10 shrink-0 text-xs text-muted-foreground">属性</span>
+              <div class="flex flex-wrap items-center gap-1">
                 <ToggleButton
                   pressed={filter().hqOnly}
                   onChange={(pressed) => {
                     if (pressed !== filter().hqOnly) updateFilter({ hqOnly: pressed })
                   }}
-                  class={filterChipVariants({ tone: 'neutral' })}
+                  class={filterChipVariants({ tone: 'neutral', size: 'compact' })}
                 >
                   仅可 HQ
                 </ToggleButton>
@@ -779,7 +756,7 @@ export default function ItemsPage() {
                   onChange={(pressed) => {
                     if (pressed !== filter().craftableOnly) updateFilter({ craftableOnly: pressed })
                   }}
-                  class={filterChipVariants({ tone: 'neutral' })}
+                  class={filterChipVariants({ tone: 'neutral', size: 'compact' })}
                 >
                   可制作
                 </ToggleButton>
@@ -788,137 +765,598 @@ export default function ItemsPage() {
                   onChange={(pressed) => {
                     if (pressed !== filter().npcShopOnly) updateFilter({ npcShopOnly: pressed })
                   }}
-                  class={filterChipVariants({ tone: 'neutral' })}
+                  class={filterChipVariants({ tone: 'neutral', size: 'compact' })}
                 >
                   有 NPC 店售
                 </ToggleButton>
               </div>
+            </div>
+          </div>
+        </aside>
 
-              <Show when={hasAnyMarketFilter(filter())}>
-                <button
-                  type="button"
-                  onClick={resetAllFilters}
-                  class="ml-auto cursor-pointer text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+        {/* Main / Right column */}
+        <div class="min-w-0">
+          {/* Narrow (< lg): Group tabs + zero-shift pure icon grid + compact toolbar */}
+          <div class="lg:hidden">
+            <Show when={catalogControlsEnabled()}>
+              <div class="mb-3 space-y-2">
+                <Tabs
+                  value={filter().group}
+                  onChange={(value) => {
+                    const next = value as MarketCategoryGroup
+                    if (next !== filter().group) updateFilter({ group: next })
+                  }}
                 >
-                  重置全部
-                </button>
+                  <TabsList aria-label="市场大类" class="w-full justify-between sm:w-fit sm:justify-start">
+                    <For each={MARKET_CATEGORY_GROUPS}>
+                      {(grp) => (
+                        <TabsTrigger
+                          value={grp.id}
+                          onClick={() => {
+                            if (grp.id === filter().group && filter().category !== null) {
+                              updateFilter({ category: null })
+                            }
+                          }}
+                          class="flex-1 cursor-pointer gap-1.5 px-2.5 sm:flex-none sm:px-3"
+                        >
+                          <span>{grp.label}</span>
+                          <Show when={groupCounts()}>
+                            {(counts) => (
+                              <span class="hidden text-xs font-normal text-muted-foreground tabular-nums sm:inline">
+                                {counts()[grp.id].toLocaleString()}
+                              </span>
+                            )}
+                          </Show>
+                        </TabsTrigger>
+                      )}
+                    </For>
+                  </TabsList>
+                </Tabs>
+
+                <Show when={filter().group !== 'all'}>
+                  <div
+                    role="group"
+                    data-market-subcategories="mobile"
+                    aria-label={`${getMarketGroupLabel(filter().group)}子分类`}
+                    class="flex w-full flex-col rounded-lg border bg-muted/40 p-2 sm:max-w-[388px]"
+                  >
+                    {/* 固定高度状态行：零垂直位移展示当前选中子类名与件数 */}
+                    <div class="mb-1.5 flex h-5 min-w-0 items-center justify-between gap-2 border-b border-border/50 px-0.5 pb-1">
+                      <div class="flex min-w-0 items-center gap-1.5 text-xs">
+                        <Show
+                          when={selectedSubCategory()}
+                          fallback={
+                            <>
+                              <span class="truncate text-muted-foreground">
+                                全部{getMarketGroupLabel(filter().group)}
+                              </span>
+                              <Show when={groupCounts()}>
+                                {(counts) => (
+                                  <span class="shrink-0 text-muted-foreground/80 tabular-nums">
+                                    · {counts()[filter().group].toLocaleString()} 件
+                                  </span>
+                                )}
+                              </Show>
+                            </>
+                          }
+                        >
+                          {(sub) => {
+                            const subCount = () => {
+                              const counts = catalogCounts()
+                              return counts ? (counts.subCategories.get(sub().id) ?? 0) : undefined
+                            }
+                            return (
+                              <>
+                                <span class="truncate font-medium text-foreground">{sub().name}</span>
+                                <Show when={subCount() !== undefined}>
+                                  <span class="shrink-0 text-muted-foreground tabular-nums">
+                                    · {subCount()!.toLocaleString()} 件
+                                  </span>
+                                </Show>
+                              </>
+                            )
+                          }}
+                        </Show>
+                      </div>
+                      <Show when={filter().category !== null}>
+                        <button
+                          type="button"
+                          onClick={() => updateFilter({ category: null })}
+                          class="inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 rounded px-1.5 text-xs text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+                          aria-label="重置子分类筛选"
+                        >
+                          <span>全部</span>
+                        </button>
+                      </Show>
+                    </div>
+
+                    {/* 100% 纯图标均匀网格（不混入文字按钮） */}
+                    <div
+                      data-mobile-icon-grid={filter().group}
+                      class="grid grid-cols-8 gap-1 sm:grid-cols-10"
+                    >
+                      <For each={activeSubCategories()}>
+                        {(sub) => {
+                          const count = () => {
+                            const counts = catalogCounts()
+                            return counts ? (counts.subCategories.get(sub.id) ?? 0) : undefined
+                          }
+                          return (
+                            <SubCategoryIconButton
+                              sub={sub}
+                              selected={filter().category === sub.id}
+                              dimmed={filter().category !== null}
+                              count={count()}
+                              onToggle={(pressed) => {
+                                const nextCat = pressed ? sub.id : null
+                                if (nextCat !== filter().category) updateFilter({ category: nextCat })
+                              }}
+                              iconClass="size-7 sm:size-6"
+                              buttonClass="rounded-md"
+                            />
+                          )
+                        }}
+                      </For>
+                    </div>
+                  </div>
+                </Show>
+              </div>
+            </Show>
+
+            {/* Mobile Row 2: Compact list filter toolbar + sort + orthogonal filters toggle + count/refresh */}
+            <div class="mb-3 flex flex-col gap-2.5">
+              <div class="flex flex-col gap-2">
+                <div class="grid grid-cols-[minmax(0,1fr)_auto] gap-2 sm:flex sm:flex-wrap sm:items-center">
+                  <div class="relative col-span-2 min-w-0 sm:w-64 md:w-72">
+                    <FilterListIcon class="absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <Input
+                      ref={(el) => { mobileSearchInput = el }}
+                      type="text"
+                      aria-label="筛选当前列表（名称或 ID）"
+                      placeholder="筛选当前列表（名称 / ID）..."
+                      value={queryDraft()}
+                      onInput={(e) => setSearch(e.currentTarget.value)}
+                      onCompositionStart={() => {
+                        setIsComposing(true)
+                        window.clearTimeout(searchTimer)
+                      }}
+                      onCompositionEnd={(e) => {
+                        setIsComposing(false)
+                        setSearch(e.currentTarget.value)
+                      }}
+                      class="h-9 scroll-mt-16 pl-8.5 pr-8 text-sm"
+                    />
+                    <Show when={queryDraft()}>
+                      <button
+                        type="button"
+                        class="absolute right-1.5 top-1/2 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                        onClick={() => {
+                          setSearch('')
+                          mobileSearchInput?.focus()
+                        }}
+                        aria-label="清除列表筛选"
+                        title="清除列表筛选"
+                      >
+                        <svg class="size-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <path d="M18 6 6 18" />
+                          <path d="m6 6 12 12" />
+                        </svg>
+                      </button>
+                    </Show>
+                  </div>
+
+                  <Select<MarketSortKey>
+                    options={sortOptions()}
+                    value={filter().sort}
+                    onChange={(value) => {
+                      const nextSort = value ?? 'default'
+                      if (nextSort !== filter().sort) updateFilter({ sort: nextSort })
+                    }}
+                    itemComponent={(props) => (
+                      <SelectItem item={props.item}>{getSortLabel(props.item.rawValue)}</SelectItem>
+                    )}
+                  >
+                    <SelectTrigger aria-label="排序方式" class="h-9 w-full justify-between sm:w-40">
+                      <SelectValue<MarketSortKey>>
+                        {(state) => getSortLabel(state.selectedOption() ?? 'default')}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPortal>
+                      <SelectContent />
+                    </SelectPortal>
+                  </Select>
+
+                  <ToggleButton
+                    pressed={filtersOpen()}
+                    onChange={setFiltersOpen}
+                    aria-label={filtersOpen() ? '收起筛选面板' : '展开筛选面板'}
+                    class={cn(
+                      'inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-3 text-sm font-medium whitespace-nowrap shadow-xs transition-colors outline-none',
+                      'focus-visible:ring-2 focus-visible:ring-ring',
+                      !filtersOpen() && advancedCount() > 0
+                        ? 'border-foreground/25 bg-accent/70 text-foreground hover:bg-accent'
+                        : 'border-input bg-background text-foreground hover:bg-accent',
+                    )}
+                  >
+                    <span>{filtersOpen() ? '收起筛选' : '筛选'}</span>
+                    <Show when={!filtersOpen() && advancedCount() > 0}>
+                      <span class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[11px] font-semibold text-primary-foreground tabular-nums">
+                        {advancedCount()}
+                      </span>
+                    </Show>
+                    <svg
+                      class={cn(
+                        'size-3.5 text-muted-foreground motion-safe:transition-transform motion-safe:duration-200',
+                        filtersOpen() && 'rotate-180',
+                      )}
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="m6 9 6 6 6-6" />
+                    </svg>
+                  </ToggleButton>
+                </div>
+
+                <div class="flex shrink-0 items-center justify-between gap-2">
+                  <Show when={matchedItems()} fallback={<span />}>
+                    {(items) => (
+                      <span class="text-xs text-muted-foreground tabular-nums sm:text-sm">
+                        共 {items().length.toLocaleString()} 个物品
+                      </span>
+                    )}
+                  </Show>
+                  <RefreshButton loading={refreshing()} onClick={handleRefresh} />
+                </div>
+              </div>
+
+              {/* Collapsible orthogonal filter panel: rarity / ilvl / attributes */}
+              <div
+                class="grid motion-safe:transition-[grid-template-rows,opacity] motion-safe:duration-200 motion-safe:ease-out"
+                classList={{
+                  'grid-rows-[1fr] opacity-100': filtersOpen(),
+                  'grid-rows-[0fr] opacity-0': !filtersOpen(),
+                }}
+                inert={!filtersOpen()}
+                aria-hidden={!filtersOpen() ? 'true' : undefined}
+              >
+                <div class="min-h-0 overflow-hidden">
+                  <div class="flex flex-wrap items-center gap-x-5 gap-y-2.5 rounded-lg border bg-card/60 px-3.5 py-2.5">
+                    <Show when={showRarity()}>
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="mr-1 text-xs font-medium text-muted-foreground">稀有度</span>
+                        <For each={MARKET_RARITIES}>
+                          {(opt) => {
+                            const pressed = () => filter().rarity === opt.value
+                            return (
+                              <ToggleButton
+                                pressed={pressed()}
+                                onChange={(isPressed) => {
+                                  const nextRarity: MarketRarity =
+                                    opt.value === 'all' ? 'all' : isPressed ? opt.value : 'all'
+                                  if (nextRarity !== filter().rarity) updateFilter({ rarity: nextRarity })
+                                }}
+                                class={filterChipVariants({ tone: rarityChipTone(opt.value) })}
+                              >
+                                <Show when={opt.value !== 'all'}>
+                                  <span
+                                    class="size-1.5 rounded-full bg-current"
+                                    aria-hidden="true"
+                                  />
+                                </Show>
+                                <span>{opt.shortLabel}</span>
+                              </ToggleButton>
+                            )
+                          }}
+                        </For>
+                      </div>
+                    </Show>
+
+                    <Show when={showIlvl()}>
+                      <div class="flex items-center gap-1.5">
+                        <span class="mr-1 text-xs font-medium text-muted-foreground">品级</span>
+                        <Input
+                          type="text"
+                          inputmode="numeric"
+                          aria-label="最低品级"
+                          placeholder="最低"
+                          value={ilvlMinDraft()}
+                          onInput={(e) => {
+                            const val = e.currentTarget.value.replace(/[^\d]/g, '')
+                            setIlvlMinDraft(val)
+                            scheduleIlvlUpdate(val, ilvlMaxDraft())
+                          }}
+                          class="h-8 w-18 px-2 text-center text-xs tabular-nums"
+                        />
+                        <span class="text-xs text-muted-foreground" aria-hidden="true">–</span>
+                        <Input
+                          type="text"
+                          inputmode="numeric"
+                          aria-label="最高品级"
+                          placeholder="最高"
+                          value={ilvlMaxDraft()}
+                          onInput={(e) => {
+                            const val = e.currentTarget.value.replace(/[^\d]/g, '')
+                            setIlvlMaxDraft(val)
+                            scheduleIlvlUpdate(ilvlMinDraft(), val)
+                          }}
+                          class="h-8 w-18 px-2 text-center text-xs tabular-nums"
+                        />
+                      </div>
+                    </Show>
+
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="mr-1 text-xs font-medium text-muted-foreground">属性</span>
+                      <ToggleButton
+                        pressed={filter().hqOnly}
+                        onChange={(pressed) => {
+                          if (pressed !== filter().hqOnly) updateFilter({ hqOnly: pressed })
+                        }}
+                        class={filterChipVariants({ tone: 'neutral' })}
+                      >
+                        仅可 HQ
+                      </ToggleButton>
+                      <ToggleButton
+                        pressed={filter().craftableOnly}
+                        onChange={(pressed) => {
+                          if (pressed !== filter().craftableOnly) updateFilter({ craftableOnly: pressed })
+                        }}
+                        class={filterChipVariants({ tone: 'neutral' })}
+                      >
+                        可制作
+                      </ToggleButton>
+                      <ToggleButton
+                        pressed={filter().npcShopOnly}
+                        onChange={(pressed) => {
+                          if (pressed !== filter().npcShopOnly) updateFilter({ npcShopOnly: pressed })
+                        }}
+                        class={filterChipVariants({ tone: 'neutral' })}
+                      >
+                        有 NPC 店售
+                      </ToggleButton>
+                    </div>
+
+                    <Show when={hasAnyMarketFilter(filter())}>
+                      <button
+                        type="button"
+                        onClick={resetAllFilters}
+                        class="ml-auto cursor-pointer text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                      >
+                        重置全部
+                      </button>
+                    </Show>
+                  </div>
+                </div>
+              </div>
+
+              {/* Active filter summary chips (shown when the orthogonal filter panel is collapsed) */}
+              <Show when={!filtersOpen() && advancedCount() > 0}>
+                <div class="flex flex-wrap items-center gap-1.5 pt-0.5" aria-label="已生效的筛选条件">
+                  <Show when={showRarity() && filter().rarity !== 'all'}>
+                    <ActiveChip
+                      label={`稀有度: ${getRarityLabel(filter().rarity)}`}
+                      dot={filter().rarity === '1' ? 'common' : filter().rarity === '2' ? 'uncommon' : 'rare'}
+                      onRemove={() => updateFilter({ rarity: 'all' })}
+                    />
+                  </Show>
+                  <Show when={showIlvl() && (filter().ilvlMin !== null || filter().ilvlMax !== null)}>
+                    <ActiveChip
+                      label={
+                        filter().ilvlMin !== null && filter().ilvlMax !== null
+                          ? `品级: ${filter().ilvlMin}–${filter().ilvlMax}`
+                          : filter().ilvlMin !== null
+                            ? `品级: ≥${filter().ilvlMin}`
+                            : `品级: ≤${filter().ilvlMax}`
+                      }
+                      onRemove={() => {
+                        setIlvlMinDraft('')
+                        setIlvlMaxDraft('')
+                        updateFilter({ ilvlMin: null, ilvlMax: null })
+                      }}
+                    />
+                  </Show>
+                  <Show when={filter().hqOnly}>
+                    <ActiveChip label="仅可 HQ" onRemove={() => updateFilter({ hqOnly: false })} />
+                  </Show>
+                  <Show when={filter().craftableOnly}>
+                    <ActiveChip label="可制作" onRemove={() => updateFilter({ craftableOnly: false })} />
+                  </Show>
+                  <Show when={filter().npcShopOnly}>
+                    <ActiveChip label="有 NPC 店售" onRemove={() => updateFilter({ npcShopOnly: false })} />
+                  </Show>
+                  <button
+                    type="button"
+                    onClick={resetAllFilters}
+                    class="ml-1 cursor-pointer text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                  >
+                    重置全部
+                  </button>
+                </div>
               </Show>
             </div>
           </div>
-        </div>
 
-        {/* Active filter summary chips (shown when the orthogonal filter panel is collapsed) */}
-        <Show when={!filtersOpen() && advancedCount() > 0}>
-          <div class="flex flex-wrap items-center gap-1.5 pt-0.5" aria-label="已生效的筛选条件">
-            <Show when={showRarity() && filter().rarity !== 'all'}>
-              <ActiveChip
-                label={`稀有度: ${getRarityLabel(filter().rarity)}`}
-                dot={filter().rarity === '1' ? 'common' : filter().rarity === '2' ? 'uncommon' : 'rare'}
-                onRemove={() => updateFilter({ rarity: 'all' })}
-              />
-            </Show>
-            <Show when={showIlvl() && (filter().ilvlMin !== null || filter().ilvlMax !== null)}>
-              <ActiveChip
-                label={
-                  filter().ilvlMin !== null && filter().ilvlMax !== null
-                    ? `品级: ${filter().ilvlMin}–${filter().ilvlMax}`
-                    : filter().ilvlMin !== null
-                      ? `品级: ≥${filter().ilvlMin}`
-                      : `品级: ≤${filter().ilvlMax}`
-                }
-                onRemove={() => {
-                  setIlvlMinDraft('')
-                  setIlvlMaxDraft('')
-                  updateFilter({ ilvlMin: null, ilvlMax: null })
+          {/* Desktop (lg+): Clean single-row results header toolbar */}
+          <div class="mb-3 hidden flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-2.5 lg:flex">
+            <div class="flex min-w-0 flex-wrap items-center gap-2">
+              <h1 class="flex min-w-0 items-center gap-1.5 text-lg font-semibold tracking-tight text-foreground">
+                <Show
+                  when={selectedSubCategory()}
+                  fallback={
+                    <span class="truncate">
+                      {filter().group === 'all' ? '全部可交易物品' : getMarketGroupLabel(filter().group)}
+                    </span>
+                  }
+                >
+                  {(sub) => (
+                    <>
+                      <ItemIcon
+                        urls={getMarketSubCategoryIconUrls(sub().icon)}
+                        class="size-5 shrink-0 rounded-[4px]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => updateFilter({ category: null })}
+                        class="shrink-0 cursor-pointer font-medium text-muted-foreground transition-colors hover:text-foreground"
+                      >
+                        {getMarketGroupLabel(sub().group)}
+                      </button>
+                      <span class="text-muted-foreground/50" aria-hidden="true">/</span>
+                      <span class="truncate">{sub().name}</span>
+                    </>
+                  )}
+                </Show>
+              </h1>
+
+              <Show when={matchedItems()}>
+                {(items) => (
+                  <span class="text-xs text-muted-foreground tabular-nums">
+                    共 {items().length.toLocaleString()} 个物品
+                  </span>
+                )}
+              </Show>
+
+              <Show when={filter().query.trim().length > 0 || advancedCount() > 0}>
+                <div class="flex flex-wrap items-center gap-1.5" aria-label="已生效的筛选条件">
+                  <Show when={filter().query.trim().length > 0}>
+                    <ActiveChip
+                      label={`关键词: ${filter().query.trim()}`}
+                      onRemove={() => setSearch('')}
+                    />
+                  </Show>
+                  <Show when={showRarity() && filter().rarity !== 'all'}>
+                    <ActiveChip
+                      label={`稀有度: ${getRarityLabel(filter().rarity)}`}
+                      dot={filter().rarity === '1' ? 'common' : filter().rarity === '2' ? 'uncommon' : 'rare'}
+                      onRemove={() => updateFilter({ rarity: 'all' })}
+                    />
+                  </Show>
+                  <Show when={showIlvl() && (filter().ilvlMin !== null || filter().ilvlMax !== null)}>
+                    <ActiveChip
+                      label={
+                        filter().ilvlMin !== null && filter().ilvlMax !== null
+                          ? `品级: ${filter().ilvlMin}–${filter().ilvlMax}`
+                          : filter().ilvlMin !== null
+                            ? `品级: ≥${filter().ilvlMin}`
+                            : `品级: ≤${filter().ilvlMax}`
+                      }
+                      onRemove={() => {
+                        setIlvlMinDraft('')
+                        setIlvlMaxDraft('')
+                        updateFilter({ ilvlMin: null, ilvlMax: null })
+                      }}
+                    />
+                  </Show>
+                  <Show when={filter().hqOnly}>
+                    <ActiveChip label="仅可 HQ" onRemove={() => updateFilter({ hqOnly: false })} />
+                  </Show>
+                  <Show when={filter().craftableOnly}>
+                    <ActiveChip label="可制作" onRemove={() => updateFilter({ craftableOnly: false })} />
+                  </Show>
+                  <Show when={filter().npcShopOnly}>
+                    <ActiveChip label="有 NPC 店售" onRemove={() => updateFilter({ npcShopOnly: false })} />
+                  </Show>
+                </div>
+              </Show>
+            </div>
+
+            <div class="flex shrink-0 items-center gap-2">
+              <Select<MarketSortKey>
+                options={sortOptions()}
+                value={filter().sort}
+                onChange={(value) => {
+                  const nextSort = value ?? 'default'
+                  if (nextSort !== filter().sort) updateFilter({ sort: nextSort })
                 }}
-              />
-            </Show>
-            <Show when={filter().hqOnly}>
-              <ActiveChip label="仅可 HQ" onRemove={() => updateFilter({ hqOnly: false })} />
-            </Show>
-            <Show when={filter().craftableOnly}>
-              <ActiveChip label="可制作" onRemove={() => updateFilter({ craftableOnly: false })} />
-            </Show>
-            <Show when={filter().npcShopOnly}>
-              <ActiveChip label="有 NPC 店售" onRemove={() => updateFilter({ npcShopOnly: false })} />
-            </Show>
-            <button
-              type="button"
-              onClick={resetAllFilters}
-              class="ml-1 cursor-pointer text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-            >
-              重置全部
-            </button>
+                itemComponent={(props) => (
+                  <SelectItem item={props.item}>{getSortLabel(props.item.rawValue)}</SelectItem>
+                )}
+              >
+                <SelectTrigger aria-label="排序方式" class="h-8.5 w-40 justify-between">
+                  <SelectValue<MarketSortKey>>
+                    {(state) => getSortLabel(state.selectedOption() ?? 'default')}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPortal>
+                  <SelectContent />
+                </SelectPortal>
+              </Select>
+              <RefreshButton loading={refreshing()} onClick={handleRefresh} />
+            </div>
           </div>
-        </Show>
-      </div>
 
-      {/* Results list */}
-      <section aria-labelledby="market-items-results">
-        <h2 id="market-items-results" class="sr-only">
-          {hasAnyMarketFilter(filter()) ? '筛选结果' : '可交易物品'}
-        </h2>
+          {/* Results list */}
+          <section aria-labelledby="market-items-results">
+            <h2 id="market-items-results" class="sr-only">
+              {hasAnyMarketFilter(filter()) ? '筛选结果' : '可交易物品'}
+            </h2>
 
-        <div class="pb-2">
-          <Show
-            when={aggMap() !== undefined}
-            fallback={
+            <div class="pb-2">
               <Show
-                when={!tableError()}
+                when={aggMap() !== undefined}
                 fallback={
-                  <EmptyState
-                    variant="error"
-                    title={itemsDataError() ? '物品数据加载失败' : marketable.error() ? '物品列表加载失败' : '市场数据加载失败'}
-                    description={tableError() ?? undefined}
-                    action={<RefreshButton loading={refreshing()} onClick={handleRefresh} />}
-                  />
+                  <Show
+                    when={!tableError()}
+                    fallback={
+                      <EmptyState
+                        variant="error"
+                        title={itemsDataError() ? '物品数据加载失败' : marketable.error() ? '物品列表加载失败' : '市场数据加载失败'}
+                        description={tableError() ?? undefined}
+                        action={<RefreshButton loading={refreshing()} onClick={handleRefresh} />}
+                      />
+                    }
+                  >
+                    <TableSkeleton rows={currentItems()?.length || 10} />
+                  </Show>
                 }
               >
-                <TableSkeleton rows={currentItems()?.length || 10} />
+                <Show
+                  when={currentItems()?.length}
+                  fallback={
+                    <EmptyState
+                      title="未找到匹配的物品"
+                      description={
+                        hasAnyMarketFilter(filter())
+                          ? '当前关键词或筛选条件下没有可交易物品，试试放宽条件。'
+                          : '该区域暂无市场数据'
+                      }
+                      action={
+                        <Show when={hasAnyMarketFilter(filter())}>
+                          <Button variant="outline" size="sm" onClick={resetAllFilters}>
+                            重置筛选
+                          </Button>
+                        </Show>
+                      }
+                    />
+                  }
+                >
+                  <MarketItemList
+                    class="opacity-100 motion-safe:transition-opacity motion-safe:duration-150 motion-safe:starting:opacity-0"
+                    itemIds={currentItems() ?? []}
+                    data={aggMap()}
+                    itemHref={itemPath}
+                    label="可交易物品行情"
+                    itemAction={(itemId) => <ItemFavoriteSplitButton itemId={itemId} name={getItemName(itemId)} />}
+                  />
+                </Show>
               </Show>
-            }
-          >
-            <Show
-              when={currentItems()?.length}
-              fallback={
-                <EmptyState
-                  title="未找到匹配的物品"
-                  description={
-                    hasAnyMarketFilter(filter())
-                      ? '当前关键词或筛选条件下没有可交易物品，试试放宽条件。'
-                      : '该区域暂无市场数据'
-                  }
-                  action={
-                    <Show when={hasAnyMarketFilter(filter())}>
-                      <Button variant="outline" size="sm" onClick={resetAllFilters}>
-                        重置筛选
-                      </Button>
-                    </Show>
-                  }
-                />
-              }
-            >
-              <MarketItemList
-                class="opacity-100 motion-safe:transition-opacity motion-safe:duration-150 motion-safe:starting:opacity-0"
-                itemIds={currentItems() ?? []}
-                data={aggMap()}
-                itemHref={itemPath}
-                label="可交易物品行情"
-                itemAction={(itemId) => <ItemFavoriteSplitButton itemId={itemId} name={getItemName(itemId)} />}
-              />
-            </Show>
-          </Show>
-        </div>
+            </div>
 
-        <Show when={totalPages() > 1}>
-          <div class="mt-4 flex flex-col items-center gap-2">
-            <span class="text-xs text-muted-foreground tabular-nums">
-              第 {currentPage()} / {totalPages()} 页
-            </span>
-            <Pagination page={currentPage()} totalPages={totalPages()} onChange={changePage} />
-          </div>
-        </Show>
-      </section>
+            <Show when={totalPages() > 1}>
+              <div class="mt-4 flex flex-col items-center gap-2">
+                <span class="text-xs text-muted-foreground tabular-nums">
+                  第 {currentPage()} / {totalPages()} 页
+                </span>
+                <Pagination page={currentPage()} totalPages={totalPages()} onChange={changePage} />
+              </div>
+            </Show>
+          </section>
+        </div>
+      </div>
     </div>
   )
 }
