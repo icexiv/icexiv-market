@@ -43,7 +43,6 @@ import { Button } from '../button'
 import { EmptyState } from '../empty-state'
 import { Input } from '../input'
 import { ItemIcon } from '../item-icon'
-import { PageHeader } from '../page-header'
 import { Pagination } from '../pagination'
 import { RefreshButton } from '../refresh-button'
 import { Select, SelectContent, SelectItem, SelectPortal, SelectTrigger, SelectValue } from '../select'
@@ -61,6 +60,16 @@ const MARKET_BOARD_GROUPS: readonly { id: MarketConcreteGroup; label: string }[]
   { id: 'armor', label: '防具' },
   { id: 'item', label: '物品' },
   { id: 'housing', label: '房屋' },
+]
+
+const MARKET_BOARD_LEFT_GROUPS: readonly { id: MarketConcreteGroup; label: string }[] = [
+  MARKET_BOARD_GROUPS[0], // 武器 (33 = 4 行)
+  MARKET_BOARD_GROUPS[1], // 防具 (10 = 1 行) → 合计 5 行
+]
+
+const MARKET_BOARD_RIGHT_GROUPS: readonly { id: MarketConcreteGroup; label: string }[] = [
+  MARKET_BOARD_GROUPS[2], // 物品 (22 = 3 行)
+  MARKET_BOARD_GROUPS[3], // 房屋 (11 = 2 行) → 合计 5 行
 ]
 
 const filterChipVariants = cva(
@@ -157,6 +166,102 @@ function SubCategoryIconButton(props: {
         <TooltipContent>{tooltipText()}</TooltipContent>
       </TooltipPortal>
     </Tooltip>
+  )
+}
+
+function MarketBoardGroupTray(props: {
+  group: { id: MarketConcreteGroup; label: string }
+  activeGroup: MarketCategoryGroup
+  activeCategory: number | null
+  selectedSubCategory: MarketSubCategory | null
+  groupCount?: number
+  subCategoryCounts?: ReadonlyMap<number, number>
+  onSelectGroup: (group: MarketCategoryGroup) => void
+  onSelectCategory: (category: number | null) => void
+  iconClass?: string
+}) {
+  const subs = getSubCategoriesForGroup(props.group.id)
+  const isWholeGroupSelected = () =>
+    props.activeGroup === props.group.id && props.activeCategory === null
+  const activeSubInGroup = () => {
+    const sub = props.selectedSubCategory
+    return sub && sub.group === props.group.id ? sub : null
+  }
+  const isOtherGroupActive = () =>
+    props.activeGroup !== 'all' && props.activeGroup !== props.group.id
+
+  return (
+    <div
+      class={cn(
+        'rounded-lg border p-1.5 transition-colors',
+        isWholeGroupSelected()
+          ? 'border-primary/45 bg-primary/[0.04]'
+          : 'border-border/70 bg-muted/35',
+      )}
+    >
+      <ToggleButton
+        pressed={isWholeGroupSelected()}
+        onChange={(pressed) => {
+          props.onSelectGroup(pressed ? props.group.id : 'all')
+        }}
+        data-board-group-header={props.group.id}
+        class={cn(
+          'mb-1 flex h-6 w-full cursor-pointer items-center justify-between gap-2 rounded px-1 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+          isWholeGroupSelected()
+            ? 'bg-primary/12 font-semibold text-primary'
+            : activeSubInGroup()
+              ? 'font-semibold text-foreground hover:bg-background/70'
+              : 'font-medium text-muted-foreground hover:bg-background/70 hover:text-foreground',
+        )}
+      >
+        <span class="flex min-w-0 items-center gap-1">
+          <span class="shrink-0">{props.group.label}</span>
+          <Show when={activeSubInGroup()}>
+            {(sub) => (
+              <span class="truncate font-normal text-muted-foreground">
+                · {sub().name}
+              </span>
+            )}
+          </Show>
+        </span>
+        <Show when={props.groupCount !== undefined}>
+          <span
+            class={cn(
+              'shrink-0 text-[11px] font-normal tabular-nums',
+              isWholeGroupSelected() ? 'text-primary/80' : 'text-muted-foreground/80',
+            )}
+          >
+            {props.groupCount!.toLocaleString()}
+          </span>
+        </Show>
+      </ToggleButton>
+
+      <div
+        role="group"
+        aria-label={`${props.group.label}子分类`}
+        data-board-group={props.group.id}
+        class="grid grid-cols-10 gap-0.5"
+      >
+        <For each={subs}>
+          {(sub) => {
+            const count = () =>
+              props.subCategoryCounts ? (props.subCategoryCounts.get(sub.id) ?? 0) : undefined
+            return (
+              <SubCategoryIconButton
+                sub={sub}
+                selected={props.activeCategory === sub.id}
+                dimmed={props.activeCategory !== null || isOtherGroupActive()}
+                count={count()}
+                onToggle={(pressed) => {
+                  props.onSelectCategory(pressed ? sub.id : null)
+                }}
+                iconClass={props.iconClass ?? 'size-6'}
+              />
+            )
+          }}
+        </For>
+      </div>
+    </div>
   )
 }
 
@@ -480,15 +585,11 @@ export default function ItemsPage() {
   }
 
   return (
-    <div class="mx-auto max-w-[1440px] px-4 py-5 sm:px-6 sm:py-6 lg:px-6 lg:py-5">
-      <PageHeader
-        title="交易物品"
-        description="按市场分类、稀有度与装等浏览可交易物品并查看实时行情。"
-        class="mb-4 sm:mb-5 lg:hidden"
-      />
+    <div class="mx-auto max-w-[1440px] px-4 py-4 sm:px-6 sm:py-5 lg:px-6 lg:py-5">
+      <h1 class="sr-only lg:hidden">交易物品</h1>
 
       <div class="lg:grid lg:grid-cols-[344px_minmax(0,1fr)] lg:items-start lg:gap-5">
-        {/* Desktop (lg+): FFXIV Market Board 4-group 10-column sidebar */}
+        {/* Tier 1 — Desktop (lg+): FFXIV Market Board 4-group 10-column sidebar */}
         <aside
           data-market-sidebar="desktop"
           aria-label="市场分类与筛选"
@@ -558,103 +659,21 @@ export default function ItemsPage() {
 
               <div class="space-y-1.5">
                 <For each={MARKET_BOARD_GROUPS}>
-                  {(grp) => {
-                    const subs = getSubCategoriesForGroup(grp.id)
-                    const isWholeGroupSelected = () =>
-                      filter().group === grp.id && filter().category === null
-                    const activeSubInGroup = () => {
-                      const sub = selectedSubCategory()
-                      return sub && sub.group === grp.id ? sub : null
-                    }
-                    const isOtherGroupActive = () =>
-                      filter().group !== 'all' && filter().group !== grp.id
-
-                    return (
-                      <div
-                        class={cn(
-                          'rounded-lg border p-1.5 transition-colors',
-                          isWholeGroupSelected()
-                            ? 'border-primary/45 bg-primary/[0.04]'
-                            : 'border-border/70 bg-muted/35',
-                        )}
-                      >
-                        <ToggleButton
-                          pressed={isWholeGroupSelected()}
-                          onChange={(pressed) => {
-                            if (pressed) {
-                              updateFilter({ group: grp.id, category: null })
-                            } else {
-                              updateFilter({ group: 'all', category: null })
-                            }
-                          }}
-                          data-board-group-header={grp.id}
-                          class={cn(
-                            'mb-1 flex h-6 w-full cursor-pointer items-center justify-between gap-2 rounded px-1 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                            isWholeGroupSelected()
-                              ? 'bg-primary/12 font-semibold text-primary'
-                              : activeSubInGroup()
-                                ? 'font-semibold text-foreground hover:bg-background/70'
-                                : 'font-medium text-muted-foreground hover:bg-background/70 hover:text-foreground',
-                          )}
-                        >
-                          <span class="flex min-w-0 items-center gap-1">
-                            <span class="shrink-0">{grp.label}</span>
-                            <Show when={activeSubInGroup()}>
-                              {(sub) => (
-                                <span class="truncate font-normal text-muted-foreground">
-                                  · {sub().name}
-                                </span>
-                              )}
-                            </Show>
-                          </span>
-                          <Show when={groupCounts()}>
-                            {(counts) => (
-                              <span
-                                class={cn(
-                                  'shrink-0 text-[11px] font-normal tabular-nums',
-                                  isWholeGroupSelected() ? 'text-primary/80' : 'text-muted-foreground/80',
-                                )}
-                              >
-                                {counts()[grp.id].toLocaleString()}
-                              </span>
-                            )}
-                          </Show>
-                        </ToggleButton>
-
-                        <div
-                          role="group"
-                          aria-label={`${grp.label}子分类`}
-                          data-board-group={grp.id}
-                          class="grid grid-cols-10 gap-0.5"
-                        >
-                          <For each={subs}>
-                            {(sub) => {
-                              const count = () => {
-                                const counts = catalogCounts()
-                                return counts ? (counts.subCategories.get(sub.id) ?? 0) : undefined
-                              }
-                              return (
-                                <SubCategoryIconButton
-                                  sub={sub}
-                                  selected={filter().category === sub.id}
-                                  dimmed={filter().category !== null || isOtherGroupActive()}
-                                  count={count()}
-                                  onToggle={(pressed) => {
-                                    if (pressed) {
-                                      updateFilter({ category: sub.id })
-                                    } else {
-                                      updateFilter({ group: 'all', category: null })
-                                    }
-                                  }}
-                                  iconClass="size-6"
-                                />
-                              )
-                            }}
-                          </For>
-                        </div>
-                      </div>
-                    )
-                  }}
+                  {(grp) => (
+                    <MarketBoardGroupTray
+                      group={grp}
+                      activeGroup={filter().group}
+                      activeCategory={filter().category}
+                      selectedSubCategory={selectedSubCategory()}
+                      groupCount={groupCounts()?.[grp.id]}
+                      subCategoryCounts={catalogCounts()?.subCategories}
+                      onSelectGroup={(nextGroup) => updateFilter({ group: nextGroup, category: null })}
+                      onSelectCategory={(nextCat) => {
+                        if (nextCat !== null) updateFilter({ category: nextCat })
+                        else updateFilter({ group: 'all', category: null })
+                      }}
+                    />
+                  )}
                 </For>
               </div>
             </div>
@@ -776,10 +795,117 @@ export default function ItemsPage() {
 
         {/* Main / Right column */}
         <div class="min-w-0">
-          {/* Narrow (< lg): Group tabs + zero-shift pure icon grid + compact toolbar */}
+          {/* Narrow & Tablet (< lg) category + toolbar controls */}
           <div class="lg:hidden">
             <Show when={catalogControlsEnabled()}>
-              <div class="mb-3 space-y-2">
+              {/* Tier 2 — Tablet / Half-screen (md ~ lg, 768px–1023px): Balanced 2-column 4-group 10-col board (no Tabs) */}
+              <div
+                data-market-board="tablet"
+                aria-label="市场分类筛选"
+                class="mb-3 hidden rounded-xl border bg-card/95 p-2.5 shadow-xs md:block"
+              >
+                <div class="mb-2 flex h-6 items-center justify-between gap-2 px-0.5">
+                  <div class="flex min-w-0 items-center gap-2 text-xs">
+                    <span class="shrink-0 font-semibold text-foreground/90">分类筛选</span>
+                    <span class="text-border" aria-hidden="true">|</span>
+                    <Show
+                      when={selectedSubCategory()}
+                      fallback={
+                        <span class="truncate text-muted-foreground">
+                          {filter().group === 'all' ? '全部可交易物品' : `全部${getMarketGroupLabel(filter().group)}`}
+                        </span>
+                      }
+                    >
+                      {(sub) => {
+                        const subCount = () => {
+                          const counts = catalogCounts()
+                          return counts ? (counts.subCategories.get(sub().id) ?? 0) : undefined
+                        }
+                        return (
+                          <span class="flex min-w-0 items-center gap-1.5">
+                            <ItemIcon
+                              urls={getMarketSubCategoryIconUrls(sub().icon)}
+                              class="size-4 shrink-0 rounded-[3px]"
+                            />
+                            <span class="shrink-0 text-muted-foreground">
+                              {getMarketGroupLabel(sub().group)} ·
+                            </span>
+                            <span class="truncate font-medium text-foreground">{sub().name}</span>
+                            <Show when={subCount() !== undefined}>
+                              <span class="shrink-0 text-muted-foreground tabular-nums">
+                                ({subCount()!.toLocaleString()} 件)
+                              </span>
+                            </Show>
+                          </span>
+                        )
+                      }}
+                    </Show>
+                  </div>
+
+                  <ToggleButton
+                    pressed={filter().group === 'all' && filter().category === null}
+                    onChange={() => {
+                      if (filter().group !== 'all' || filter().category !== null) {
+                        updateFilter({ group: 'all', category: null })
+                      }
+                    }}
+                    class={cn(
+                      'inline-flex h-6 shrink-0 cursor-pointer items-center rounded px-2 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      filter().group === 'all' && filter().category === null
+                        ? 'bg-secondary font-medium text-foreground ring-1 ring-border'
+                        : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+                    )}
+                  >
+                    全部
+                  </ToggleButton>
+                </div>
+
+                {/* 严格对称配对：左列 武器(4行)+防具(1行)=5行，右列 物品(3行)+房屋(2行)=5行 */}
+                <div class="grid grid-cols-2 items-start gap-2.5">
+                  <div data-board-col="left" class="space-y-2">
+                    <For each={MARKET_BOARD_LEFT_GROUPS}>
+                      {(grp) => (
+                        <MarketBoardGroupTray
+                          group={grp}
+                          activeGroup={filter().group}
+                          activeCategory={filter().category}
+                          selectedSubCategory={selectedSubCategory()}
+                          groupCount={groupCounts()?.[grp.id]}
+                          subCategoryCounts={catalogCounts()?.subCategories}
+                          onSelectGroup={(nextGroup) => updateFilter({ group: nextGroup, category: null })}
+                          onSelectCategory={(nextCat) => {
+                            if (nextCat !== null) updateFilter({ category: nextCat })
+                            else updateFilter({ group: 'all', category: null })
+                          }}
+                        />
+                      )}
+                    </For>
+                  </div>
+
+                  <div data-board-col="right" class="space-y-2">
+                    <For each={MARKET_BOARD_RIGHT_GROUPS}>
+                      {(grp) => (
+                        <MarketBoardGroupTray
+                          group={grp}
+                          activeGroup={filter().group}
+                          activeCategory={filter().category}
+                          selectedSubCategory={selectedSubCategory()}
+                          groupCount={groupCounts()?.[grp.id]}
+                          subCategoryCounts={catalogCounts()?.subCategories}
+                          onSelectGroup={(nextGroup) => updateFilter({ group: nextGroup, category: null })}
+                          onSelectCategory={(nextCat) => {
+                            if (nextCat !== null) updateFilter({ category: nextCat })
+                            else updateFilter({ group: 'all', category: null })
+                          }}
+                        />
+                      )}
+                    </For>
+                  </div>
+                </div>
+              </div>
+
+              {/* Tier 3 — Mobile & Narrow Window (< md, < 768px): Group Tabs + fixed compact auto-fill pure icon grid */}
+              <div class="mb-3 space-y-2 md:hidden">
                 <Tabs
                   value={filter().group}
                   onChange={(value) => {
@@ -818,7 +944,7 @@ export default function ItemsPage() {
                     role="group"
                     data-market-subcategories="mobile"
                     aria-label={`${getMarketGroupLabel(filter().group)}子分类`}
-                    class="flex w-full flex-col rounded-lg border bg-muted/40 p-2 sm:max-w-[388px]"
+                    class="flex w-full flex-col rounded-lg border bg-muted/40 p-2"
                   >
                     {/* 固定高度状态行：零垂直位移展示当前选中子类名与件数 */}
                     <div class="mb-1.5 flex h-5 min-w-0 items-center justify-between gap-2 border-b border-border/50 px-0.5 pb-1">
@@ -870,10 +996,10 @@ export default function ItemsPage() {
                       </Show>
                     </div>
 
-                    {/* 100% 纯图标均匀网格（不混入文字按钮） */}
+                    {/* 100% 纯图标固定紧凑格子 + auto-fill 自动折行（杜绝宽窗下被拉成大空隙） */}
                     <div
                       data-mobile-icon-grid={filter().group}
-                      class="grid grid-cols-8 gap-1 sm:grid-cols-10"
+                      class="grid grid-cols-[repeat(auto-fill,34px)] justify-start gap-1"
                     >
                       <For each={activeSubCategories()}>
                         {(sub) => {
@@ -891,8 +1017,8 @@ export default function ItemsPage() {
                                 const nextCat = pressed ? sub.id : null
                                 if (nextCat !== filter().category) updateFilter({ category: nextCat })
                               }}
-                              iconClass="size-7 sm:size-6"
-                              buttonClass="rounded-md"
+                              iconClass="size-[26px]"
+                              buttonClass="size-[34px] rounded-md"
                             />
                           )
                         }}
@@ -903,11 +1029,11 @@ export default function ItemsPage() {
               </div>
             </Show>
 
-            {/* Mobile Row 2: Compact list filter toolbar + sort + orthogonal filters toggle + count/refresh */}
+            {/* Mobile & Tablet Row 2: Compact list filter toolbar + sort + orthogonal filters toggle + count/refresh */}
             <div class="mb-3 flex flex-col gap-2.5">
-              <div class="flex flex-col gap-2">
+              <div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
                 <div class="grid grid-cols-[minmax(0,1fr)_auto] gap-2 sm:flex sm:flex-wrap sm:items-center">
-                  <div class="relative col-span-2 min-w-0 sm:w-64 md:w-72">
+                  <div class="relative col-span-2 min-w-0 sm:w-64 md:w-56">
                     <FilterListIcon class="absolute left-2.5 top-1/2 -translate-y-1/2" />
                     <Input
                       ref={(el) => { mobileSearchInput = el }}
