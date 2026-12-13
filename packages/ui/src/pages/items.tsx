@@ -89,6 +89,7 @@ const filterChipVariants = cva(
       size: {
         default: 'h-8 px-2.5',
         compact: 'h-7 px-2',
+        tight: 'h-7 px-1.5',
       },
     },
     defaultVariants: {
@@ -240,7 +241,7 @@ function MarketBoardGroupTray(props: {
         role="group"
         aria-label={`${props.group.label}子分类`}
         data-board-group={props.group.id}
-        class="grid grid-cols-[repeat(auto-fill,28px)] justify-start gap-0.5"
+        class="grid grid-cols-[repeat(auto-fill,27px)] justify-start gap-0.5"
       >
         <For each={subs}>
           {(sub) => {
@@ -255,8 +256,8 @@ function MarketBoardGroupTray(props: {
                 onToggle={(pressed) => {
                   props.onSelectCategory(pressed ? sub.id : null)
                 }}
-                iconClass={props.iconClass ?? 'size-6'}
-                buttonClass="size-7"
+                iconClass={props.iconClass ?? 'size-[23px]'}
+                buttonClass="size-[27px]"
               />
             )
           }}
@@ -586,10 +587,10 @@ export default function ItemsPage() {
   }
 
   return (
-    <div class="mx-auto max-w-[1440px] px-4 py-4 sm:px-6 sm:py-5 lg:px-6 lg:py-5">
+    <div class="mx-auto max-w-[1440px] px-4 py-4 sm:px-5 sm:py-5 lg:px-6 lg:py-5">
       <h1 class="sr-only lg:hidden">交易物品</h1>
 
-      <div class="lg:grid lg:grid-cols-[362px_minmax(0,1fr)] lg:items-start lg:gap-4">
+      <div class="lg:grid lg:grid-cols-[360px_minmax(0,1fr)] lg:items-start lg:gap-4">
         {/* Tier 1 — Desktop (lg+): FFXIV Market Board 4-group 11-column compact sidebar */}
         <aside
           data-market-sidebar="desktop"
@@ -861,7 +862,7 @@ export default function ItemsPage() {
                   </ToggleButton>
                 </div>
 
-                {/* 11+ 列无孤儿尾行：左列 武器(3行)+防具(1行)；右列 物品(2行)+房屋(1行)+常驻筛选条件 */}
+                {/* 上半部：纯净两列 4 组 11+ 列图标区（左：武器3行+防具1行，右：物品2行+房屋1行） */}
                 <div class="grid grid-cols-2 items-start gap-2">
                   <div data-board-col="left" class="space-y-2">
                     <For each={MARKET_BOARD_LEFT_GROUPS}>
@@ -901,123 +902,115 @@ export default function ItemsPage() {
                         />
                       )}
                     </For>
-
-                    {/* 中屏常驻筛选条件区：填补右列省出的空间，无需额外点击「筛选 ▾」 */}
-                    <div
-                      data-tablet-filters=""
-                      aria-label="筛选条件"
-                      class="space-y-1.5 rounded-lg border border-border/70 bg-muted/25 p-1.5"
-                    >
-                      <div class="flex h-6 items-center justify-between gap-2 px-1">
-                        <div class="flex min-w-0 items-center gap-2">
-                          <span class="shrink-0 text-xs font-semibold text-foreground/90">筛选条件</span>
-                          <Show when={showIlvl()}>
-                            <div class="flex items-center gap-1">
-                              <span class="text-xs text-muted-foreground">品级</span>
-                              <Input
-                                type="text"
-                                inputmode="numeric"
-                                aria-label="最低品级"
-                                placeholder="最低"
-                                value={ilvlMinDraft()}
-                                onInput={(e) => {
-                                  const val = e.currentTarget.value.replace(/[^\d]/g, '')
-                                  setIlvlMinDraft(val)
-                                  scheduleIlvlUpdate(val, ilvlMaxDraft())
-                                }}
-                                class="h-6 w-14 px-1.5 text-center text-xs tabular-nums"
-                              />
-                              <span class="text-xs text-muted-foreground" aria-hidden="true">–</span>
-                              <Input
-                                type="text"
-                                inputmode="numeric"
-                                aria-label="最高品级"
-                                placeholder="最高"
-                                value={ilvlMaxDraft()}
-                                onInput={(e) => {
-                                  const val = e.currentTarget.value.replace(/[^\d]/g, '')
-                                  setIlvlMaxDraft(val)
-                                  scheduleIlvlUpdate(ilvlMinDraft(), val)
-                                }}
-                                class="h-6 w-14 px-1.5 text-center text-xs tabular-nums"
-                              />
-                            </div>
-                          </Show>
-                        </div>
-                        <Show when={hasAnyMarketFilter(filter())}>
-                          <button
-                            type="button"
-                            onClick={resetAllFilters}
-                            class="shrink-0 cursor-pointer text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-                          >
-                            重置全部
-                          </button>
-                        </Show>
-                      </div>
-
-                      <Show when={showRarity()}>
-                        <div class="flex items-center gap-1.5 px-1">
-                          <span class="w-9 shrink-0 text-xs text-muted-foreground">稀有度</span>
-                          <div class="flex flex-wrap items-center gap-1">
-                            <For each={MARKET_RARITIES}>
-                              {(opt) => {
-                                const pressed = () => filter().rarity === opt.value
-                                return (
-                                  <ToggleButton
-                                    pressed={pressed()}
-                                    onChange={(isPressed) => {
-                                      const nextRarity: MarketRarity =
-                                        opt.value === 'all' ? 'all' : isPressed ? opt.value : 'all'
-                                      if (nextRarity !== filter().rarity) updateFilter({ rarity: nextRarity })
-                                    }}
-                                    class={filterChipVariants({ tone: rarityChipTone(opt.value), size: 'compact' })}
-                                  >
-                                    <Show when={opt.value !== 'all'}>
-                                      <span class="size-1.5 rounded-full bg-current" aria-hidden="true" />
-                                    </Show>
-                                    <span>{opt.shortLabel}</span>
-                                  </ToggleButton>
-                                )
-                              }}
-                            </For>
-                          </div>
-                        </div>
-                      </Show>
-
-                      <div class="flex items-center gap-1.5 px-1">
-                        <span class="w-9 shrink-0 text-xs text-muted-foreground">属性</span>
-                        <div class="flex flex-wrap items-center gap-1">
-                          <ToggleButton
-                            pressed={filter().hqOnly}
-                            onChange={(pressed) => {
-                              if (pressed !== filter().hqOnly) updateFilter({ hqOnly: pressed })
-                            }}
-                            class={filterChipVariants({ tone: 'neutral', size: 'compact' })}
-                          >
-                            仅可 HQ
-                          </ToggleButton>
-                          <ToggleButton
-                            pressed={filter().craftableOnly}
-                            onChange={(pressed) => {
-                              if (pressed !== filter().craftableOnly) updateFilter({ craftableOnly: pressed })
-                            }}
-                            class={filterChipVariants({ tone: 'neutral', size: 'compact' })}
-                          >
-                            可制作
-                          </ToggleButton>
-                          <ToggleButton
-                            pressed={filter().npcShopOnly}
-                            onChange={(pressed) => {
-                              if (pressed !== filter().npcShopOnly) updateFilter({ npcShopOnly: pressed })
-                            }}
-                            class={filterChipVariants({ tone: 'neutral', size: 'compact' })}
-                          >
-                            有 NPC 店售
-                          </ToggleButton>
-                        </div>
-                      </div>
-                    </div>
                   </div>
+                </div>
+
+                {/* 下半部：通栏横排「筛选条件」条，统领上方全部 4 个大类且单行恒定高度零跳动 */}
+                <div
+                  data-tablet-filters=""
+                  aria-label="筛选条件"
+                  class="mt-2 flex min-h-7 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-t border-border/60 pt-2"
+                >
+                  <Show when={showRarity()}>
+                    <div class="flex items-center gap-1">
+                      <span class="shrink-0 text-xs text-muted-foreground">稀有度</span>
+                      <For each={MARKET_RARITIES}>
+                        {(opt) => {
+                          const pressed = () => filter().rarity === opt.value
+                          return (
+                            <ToggleButton
+                              pressed={pressed()}
+                              onChange={(isPressed) => {
+                                const nextRarity: MarketRarity =
+                                  opt.value === 'all' ? 'all' : isPressed ? opt.value : 'all'
+                                if (nextRarity !== filter().rarity) updateFilter({ rarity: nextRarity })
+                              }}
+                              class={filterChipVariants({ tone: rarityChipTone(opt.value), size: 'tight' })}
+                            >
+                              <Show when={opt.value !== 'all'}>
+                                <span class="size-1.5 rounded-full bg-current" aria-hidden="true" />
+                              </Show>
+                              <span>{opt.shortLabel}</span>
+                            </ToggleButton>
+                          )
+                        }}
+                      </For>
+                    </div>
+                  </Show>
+
+                  <Show when={showIlvl()}>
+                    <div class="flex items-center gap-1">
+                      <span class="shrink-0 text-xs text-muted-foreground">品级</span>
+                      <Input
+                        type="text"
+                        inputmode="numeric"
+                        aria-label="最低品级"
+                        placeholder="最低"
+                        value={ilvlMinDraft()}
+                        onInput={(e) => {
+                          const val = e.currentTarget.value.replace(/[^\d]/g, '')
+                          setIlvlMinDraft(val)
+                          scheduleIlvlUpdate(val, ilvlMaxDraft())
+                        }}
+                        class="h-7 w-13 px-1.5 text-center text-xs tabular-nums"
+                      />
+                      <span class="text-xs text-muted-foreground" aria-hidden="true">–</span>
+                      <Input
+                        type="text"
+                        inputmode="numeric"
+                        aria-label="最高品级"
+                        placeholder="最高"
+                        value={ilvlMaxDraft()}
+                        onInput={(e) => {
+                          const val = e.currentTarget.value.replace(/[^\d]/g, '')
+                          setIlvlMaxDraft(val)
+                          scheduleIlvlUpdate(ilvlMinDraft(), val)
+                        }}
+                        class="h-7 w-13 px-1.5 text-center text-xs tabular-nums"
+                      />
+                    </div>
+                  </Show>
+
+                  <div class="flex items-center gap-1">
+                    <span class="shrink-0 text-xs text-muted-foreground">属性</span>
+                    <ToggleButton
+                      pressed={filter().hqOnly}
+                      onChange={(pressed) => {
+                        if (pressed !== filter().hqOnly) updateFilter({ hqOnly: pressed })
+                      }}
+                      class={filterChipVariants({ tone: 'neutral', size: 'tight' })}
+                    >
+                      仅可 HQ
+                    </ToggleButton>
+                    <ToggleButton
+                      pressed={filter().craftableOnly}
+                      onChange={(pressed) => {
+                        if (pressed !== filter().craftableOnly) updateFilter({ craftableOnly: pressed })
+                      }}
+                      class={filterChipVariants({ tone: 'neutral', size: 'tight' })}
+                    >
+                      可制作
+                    </ToggleButton>
+                    <ToggleButton
+                      pressed={filter().npcShopOnly}
+                      onChange={(pressed) => {
+                        if (pressed !== filter().npcShopOnly) updateFilter({ npcShopOnly: pressed })
+                      }}
+                      class={filterChipVariants({ tone: 'neutral', size: 'tight' })}
+                    >
+                      有 NPC 店售
+                    </ToggleButton>
+                  </div>
+
+                  <Show when={hasAnyMarketFilter(filter())}>
+                    <button
+                      type="button"
+                      onClick={resetAllFilters}
+                      class="ml-auto shrink-0 cursor-pointer text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                    >
+                      重置全部
+                    </button>
+                  </Show>
                 </div>
               </div>
 
