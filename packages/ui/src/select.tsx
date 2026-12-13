@@ -110,6 +110,27 @@ export const SelectContent = <T extends ValidComponent = "div">(
   )
 }
 
+export type SelectSectionProps<T extends ValidComponent = "li"> = ComponentProps<
+  typeof SelectPrimitive.Section<T>
+>
+
+export const SelectSection = <T extends ValidComponent = "li">(
+  props: SelectSectionProps<T>,
+) => {
+  const [, rest] = splitProps(props as SelectSectionProps, ["class"])
+
+  return (
+    <SelectPrimitive.Section
+      data-slot="select-section"
+      class={cx(
+        "px-2 pb-1 pt-2 text-[11px] font-semibold text-muted-foreground first:pt-1",
+        props.class,
+      )}
+      {...rest}
+    />
+  )
+}
+
 export type SelectItemProps<T extends ValidComponent = "li"> = ComponentProps<
   typeof SelectPrimitive.Item<T>
 >

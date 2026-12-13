@@ -11,27 +11,30 @@ import {
   DEFAULT_MARKET_CATALOG_FILTER,
   fetchMarketableItems,
   filterMarketCatalogItems,
+  getGroupFilterCapabilities,
   getItemInfo,
   getItemName,
   getItemNpcShopPrice,
   getItemRecipes,
   getMarketGroupForCategory,
   getMarketGroupLabel,
+  getMarketJobLabel,
   getMarketSubCategory,
   getMarketSubCategoryIconUrls,
   getRarityLabel,
   getSortLabel,
   getSubCategoriesForGroup,
-  groupSupportsItemLevel,
-  groupSupportsRarity,
   hasAnyMarketFilter,
   hasMarketCatalogMetadata,
+  hasMarketEquipMetadata,
   itemsStatus,
   loadItems,
   MARKET_CATEGORY_GROUPS,
+  MARKET_JOB_ROLE_GROUPS,
   MARKET_RARITIES,
   MARKET_SORT_OPTIONS,
   parseMarketCatalogParams,
+  sanitizeMarketCatalogFilter,
   type MarketCatalogFilter,
   type MarketCategoryGroup,
   type MarketConcreteGroup,
@@ -45,7 +48,7 @@ import { Input } from '../input'
 import { ItemIcon } from '../item-icon'
 import { Pagination } from '../pagination'
 import { RefreshButton } from '../refresh-button'
-import { Select, SelectContent, SelectItem, SelectPortal, SelectTrigger, SelectValue } from '../select'
+import { Select, SelectContent, SelectItem, SelectPortal, SelectSection, SelectTrigger, SelectValue } from '../select'
 import { Skeleton } from '../skeleton'
 import { Tabs, TabsList, TabsTrigger } from '../tabs'
 import { Tooltip, TooltipContent, TooltipPortal, TooltipTrigger } from '../tooltip'
@@ -300,18 +303,104 @@ function parseOptionalIntInput(raw: string): number | null {
   return Number.isSafeInteger(num) && num > 0 ? num : null
 }
 
+function parseEquipLevelInput(raw: string): number | null {
+  const num = parseOptionalIntInput(raw)
+  return num !== null ? Math.min(100, Math.max(1, num)) : null
+}
+
+function formatRangeChip(prefix: string, min: number | null, max: number | null): string {
+  if (min !== null && max !== null) {
+    return min === max ? `${prefix}: ${min}` : `${prefix}: ${min}–${max}`
+  }
+  if (min !== null) return `${prefix}: ≥${min}`
+  return `${prefix}: ≤${max}`
+}
+
 function filtersEqual(a: MarketCatalogFilter, b: MarketCatalogFilter): boolean {
   return (
     a.query === b.query &&
     a.group === b.group &&
     a.category === b.category &&
     a.rarity === b.rarity &&
+    a.equipLevelMin === b.equipLevelMin &&
+    a.equipLevelMax === b.equipLevelMax &&
     a.ilvlMin === b.ilvlMin &&
     a.ilvlMax === b.ilvlMax &&
+    a.job === b.job &&
     a.hqOnly === b.hqOnly &&
     a.craftableOnly === b.craftableOnly &&
     a.npcShopOnly === b.npcShopOnly &&
     a.sort === b.sort
+  )
+}
+
+interface JobSelectOption {
+  value: string
+  label: string
+}
+
+interface JobSelectGroup {
+  label: string
+  options: readonly JobSelectOption[]
+}
+
+const JOB_SELECT_GROUPS: readonly JobSelectGroup[] = [
+  { label: '', options: [{ value: 'all', label: '全部职业' }] },
+  ...MARKET_JOB_ROLE_GROUPS.map((g) => ({
+    label: g.role,
+    options: g.jobs.map((j) => ({ value: String(j.id), label: j.name })),
+  })),
+]
+
+const JOB_SELECT_OPTIONS_BY_VALUE = new Map<string, JobSelectOption>(
+  JOB_SELECT_GROUPS.flatMap((g) => g.options.map((o) => [o.value, o] as const)),
+)
+
+function ArmorJobSelect(props: {
+  value: number | null
+  onChange: (jobId: number | null) => void
+  triggerClass?: string
+}) {
+  const selectedOption = () =>
+    JOB_SELECT_OPTIONS_BY_VALUE.get(props.value !== null ? String(props.value) : 'all') ??
+    JOB_SELECT_GROUPS[0].options[0]
+
+  return (
+    <Select<JobSelectOption, JobSelectGroup>
+      options={JOB_SELECT_GROUPS as JobSelectGroup[]}
+      optionValue="value"
+      optionTextValue="label"
+      optionGroupChildren="options"
+      value={selectedOption()}
+      onChange={(opt) => {
+        const raw = opt?.value ?? 'all'
+        const nextJob = raw === 'all' ? null : Number(raw)
+        if (nextJob !== props.value) props.onChange(nextJob)
+      }}
+      sectionComponent={(sectionProps) => (
+        <Show when={sectionProps.section.rawValue.label}>
+          <SelectSection>{sectionProps.section.rawValue.label}</SelectSection>
+        </Show>
+      )}
+      itemComponent={(itemProps) => (
+        <SelectItem item={itemProps.item} class="py-1 text-xs">
+          {itemProps.item.rawValue.label}
+        </SelectItem>
+      )}
+    >
+      <SelectTrigger
+        aria-label="适用职业"
+        data-job-select=""
+        class={cn('justify-between text-xs', props.triggerClass)}
+      >
+        <SelectValue<JobSelectOption>>
+          {(state) => state.selectedOption()?.label ?? '全部职业'}
+        </SelectValue>
+      </SelectTrigger>
+      <SelectPortal>
+        <SelectContent class="min-w-[9rem]" />
+      </SelectPortal>
+    </Select>
   )
 }
 
@@ -357,15 +446,19 @@ export default function ItemsPage() {
   const [filter, setFilter] = createSignal<MarketCatalogFilter>(initial.filter)
   const [page, setPage] = createSignal(initial.page)
   const [filtersOpen, setFiltersOpen] = createSignal(countActiveAdvancedFilters(initial.filter) > 0)
+  const [elMinDraft, setElMinDraft] = createSignal(initial.filter.equipLevelMin ? String(initial.filter.equipLevelMin) : '')
+  const [elMaxDraft, setElMaxDraft] = createSignal(initial.filter.equipLevelMax ? String(initial.filter.equipLevelMax) : '')
   const [ilvlMinDraft, setIlvlMinDraft] = createSignal(initial.filter.ilvlMin ? String(initial.filter.ilvlMin) : '')
   const [ilvlMaxDraft, setIlvlMaxDraft] = createSignal(initial.filter.ilvlMax ? String(initial.filter.ilvlMax) : '')
 
   let desktopSearchInput: HTMLInputElement | undefined
   let mobileSearchInput: HTMLInputElement | undefined
   let searchTimer: number | undefined
+  let elTimer: number | undefined
   let ilvlTimer: number | undefined
   onCleanup(() => {
     window.clearTimeout(searchTimer)
+    window.clearTimeout(elTimer)
     window.clearTimeout(ilvlTimer)
   })
 
@@ -376,8 +469,11 @@ export default function ItemsPage() {
       searchParams.group,
       searchParams.cat,
       searchParams.rarity,
+      searchParams.elMin,
+      searchParams.elMax,
       searchParams.ilvlMin,
       searchParams.ilvlMax,
+      searchParams.job,
       searchParams.hq,
       searchParams.craft,
       searchParams.npc,
@@ -387,12 +483,15 @@ export default function ItemsPage() {
 
   createEffect(on(paramsSignature, () => {
     window.clearTimeout(searchTimer)
+    window.clearTimeout(elTimer)
     window.clearTimeout(ilvlTimer)
     const parsed = parseMarketCatalogParams(searchParams)
     if (filtersEqual(parsed.filter, filter()) && parsed.page === page()) return
     batch(() => {
       setFilter(parsed.filter)
       setQueryDraft(parsed.filter.query)
+      setElMinDraft(parsed.filter.equipLevelMin ? String(parsed.filter.equipLevelMin) : '')
+      setElMaxDraft(parsed.filter.equipLevelMax ? String(parsed.filter.equipLevelMax) : '')
       setIlvlMinDraft(parsed.filter.ilvlMin ? String(parsed.filter.ilvlMin) : '')
       setIlvlMaxDraft(parsed.filter.ilvlMax ? String(parsed.filter.ilvlMax) : '')
       setPage(parsed.page)
@@ -410,28 +509,28 @@ export default function ItemsPage() {
 
   const updateFilter = (patch: Partial<MarketCatalogFilter>) => {
     const current = filter()
-    let next: MarketCatalogFilter = { ...current, ...patch }
+    const merged: MarketCatalogFilter = { ...current, ...patch }
 
     if (patch.category !== undefined && patch.category !== null) {
       const catGroup = getMarketGroupForCategory(patch.category)
-      if (catGroup) next.group = catGroup
+      if (catGroup) merged.group = catGroup
     } else if (patch.group !== undefined && patch.group !== current.group) {
-      if (next.category !== null && getMarketGroupForCategory(next.category) !== patch.group) {
-        next.category = null
+      if (merged.category !== null && getMarketGroupForCategory(merged.category) !== patch.group) {
+        merged.category = null
       }
     }
 
-    if (!groupSupportsRarity(next.group)) {
-      next.rarity = 'all'
+    const next = sanitizeMarketCatalogFilter(merged)
+    const nextCaps = getGroupFilterCapabilities(next.group)
+    if (!nextCaps.equipLevel) {
+      window.clearTimeout(elTimer)
+      setElMinDraft('')
+      setElMaxDraft('')
     }
-    if (!groupSupportsItemLevel(next.group)) {
-      next.ilvlMin = null
-      next.ilvlMax = null
+    if (!nextCaps.ilvl) {
+      window.clearTimeout(ilvlTimer)
       setIlvlMinDraft('')
       setIlvlMaxDraft('')
-      if (next.sort === 'ilvl-desc' || next.sort === 'ilvl-asc') {
-        next.sort = 'default'
-      }
     }
 
     commitState(next, 1)
@@ -450,6 +549,16 @@ export default function ItemsPage() {
     }, 250)
   }
 
+  const scheduleElUpdate = (nextMin: string, nextMax: string) => {
+    window.clearTimeout(elTimer)
+    elTimer = window.setTimeout(() => {
+      updateFilter({
+        equipLevelMin: parseEquipLevelInput(nextMin),
+        equipLevelMax: parseEquipLevelInput(nextMax),
+      })
+    }, 300)
+  }
+
   const scheduleIlvlUpdate = (nextMin: string, nextMax: string) => {
     window.clearTimeout(ilvlTimer)
     ilvlTimer = window.setTimeout(() => {
@@ -462,9 +571,12 @@ export default function ItemsPage() {
 
   const resetAllFilters = () => {
     window.clearTimeout(searchTimer)
+    window.clearTimeout(elTimer)
     window.clearTimeout(ilvlTimer)
     batch(() => {
       setQueryDraft('')
+      setElMinDraft('')
+      setElMaxDraft('')
       setIlvlMinDraft('')
       setIlvlMaxDraft('')
     })
@@ -482,6 +594,7 @@ export default function ItemsPage() {
   // Keep catalog controls mounted while items are loading to avoid layout shift & Select option churn;
   // only hide them if items finished loading from a legacy payload that lacks catalog metadata.
   const catalogControlsEnabled = () => itemsStatus() !== 'ready' || hasMarketCatalogMetadata()
+  const equipControlsEnabled = () => itemsStatus() !== 'ready' || hasMarketEquipMetadata()
   const settledDraft = () => queryDraft().trim() === filter().query.trim()
   const needsItemData = () => {
     const f = filter()
@@ -490,8 +603,11 @@ export default function ItemsPage() {
       f.group !== 'all' ||
       f.category !== null ||
       f.rarity !== 'all' ||
+      f.equipLevelMin !== null ||
+      f.equipLevelMax !== null ||
       f.ilvlMin !== null ||
       f.ilvlMax !== null ||
+      f.job !== null ||
       f.hqOnly ||
       f.craftableOnly ||
       f.npcShopOnly ||
@@ -543,6 +659,7 @@ export default function ItemsPage() {
       hasRecipe: (id) => getItemRecipes(id).length > 0,
       hasNpcShop: (id) => getItemNpcShopPrice(id) !== null,
       hasCatalogMeta: hasMarketCatalogMetadata(),
+      hasEquipMeta: hasMarketEquipMetadata(),
     })
   })
 
@@ -575,8 +692,10 @@ export default function ItemsPage() {
     else if (currentItems()) agg.refetch()
   }
 
+  const groupCaps = createMemo(() => getGroupFilterCapabilities(filter().group))
+
   const sortOptions = createMemo<MarketSortKey[]>(() => {
-    if (groupSupportsItemLevel(filter().group) && catalogControlsEnabled()) {
+    if (groupCaps().ilvl && catalogControlsEnabled()) {
       return MARKET_SORT_OPTIONS.map((o) => o.value)
     }
     return MARKET_SORT_OPTIONS
@@ -585,8 +704,11 @@ export default function ItemsPage() {
   })
 
   const advancedCount = () => countActiveAdvancedFilters(filter())
-  const showRarity = () => catalogControlsEnabled() && groupSupportsRarity(filter().group)
-  const showIlvl = () => catalogControlsEnabled() && groupSupportsItemLevel(filter().group)
+  const showRarity = () => catalogControlsEnabled() && groupCaps().rarity
+  const showEquipLevel = () => equipControlsEnabled() && groupCaps().equipLevel
+  const showIlvl = () => catalogControlsEnabled() && groupCaps().ilvl
+  const showJob = () => equipControlsEnabled() && groupCaps().job
+  const showHq = () => groupCaps().hq
 
   const itemPath = (itemId: number) => {
     const search = buildMarketCatalogUrlSearch(filter(), currentPage())
@@ -690,7 +812,7 @@ export default function ItemsPage() {
           </Show>
 
           {/* Desktop orthogonal filters inside sidebar */}
-          <div class="mt-2.5 space-y-2 border-t border-border/60 pt-2.5">
+          <div data-desktop-filters="" class="mt-2.5 space-y-2 border-t border-border/60 pt-2.5">
             <div class="flex h-5 items-center justify-between px-0.5">
               <span class="text-xs font-semibold text-foreground/90">筛选条件</span>
               <Show when={hasAnyMarketFilter(filter())}>
@@ -733,6 +855,52 @@ export default function ItemsPage() {
               </div>
             </Show>
 
+            <Show when={showJob()}>
+              <div class="flex items-center gap-1.5">
+                <span class="w-10 shrink-0 text-xs text-muted-foreground">职业</span>
+                <ArmorJobSelect
+                  value={filter().job}
+                  onChange={(job) => updateFilter({ job })}
+                  triggerClass="h-7 w-40 px-2"
+                />
+              </div>
+            </Show>
+
+            <Show when={showEquipLevel()}>
+              <div class="flex items-center gap-1.5">
+                <span class="w-10 shrink-0 text-xs text-muted-foreground">等级</span>
+                <div class="flex items-center gap-1.5">
+                  <Input
+                    type="text"
+                    inputmode="numeric"
+                    aria-label="最低装备等级"
+                    placeholder="最低"
+                    value={elMinDraft()}
+                    onInput={(e) => {
+                      const val = e.currentTarget.value.replace(/[^\d]/g, '').slice(0, 3)
+                      setElMinDraft(val)
+                      scheduleElUpdate(val, elMaxDraft())
+                    }}
+                    class="h-7 w-20 px-2 text-center text-xs tabular-nums"
+                  />
+                  <span class="text-xs text-muted-foreground" aria-hidden="true">–</span>
+                  <Input
+                    type="text"
+                    inputmode="numeric"
+                    aria-label="最高装备等级"
+                    placeholder="最高"
+                    value={elMaxDraft()}
+                    onInput={(e) => {
+                      const val = e.currentTarget.value.replace(/[^\d]/g, '').slice(0, 3)
+                      setElMaxDraft(val)
+                      scheduleElUpdate(elMinDraft(), val)
+                    }}
+                    class="h-7 w-20 px-2 text-center text-xs tabular-nums"
+                  />
+                </div>
+              </div>
+            </Show>
+
             <Show when={showIlvl()}>
               <div class="flex items-center gap-1.5">
                 <span class="w-10 shrink-0 text-xs text-muted-foreground">品级</span>
@@ -771,15 +939,17 @@ export default function ItemsPage() {
             <div class="flex items-center gap-1.5">
               <span class="w-10 shrink-0 text-xs text-muted-foreground">属性</span>
               <div class="flex flex-wrap items-center gap-1">
-                <ToggleButton
-                  pressed={filter().hqOnly}
-                  onChange={(pressed) => {
-                    if (pressed !== filter().hqOnly) updateFilter({ hqOnly: pressed })
-                  }}
-                  class={filterChipVariants({ tone: 'neutral', size: 'compact' })}
-                >
-                  仅可 HQ
-                </ToggleButton>
+                <Show when={showHq()}>
+                  <ToggleButton
+                    pressed={filter().hqOnly}
+                    onChange={(pressed) => {
+                      if (pressed !== filter().hqOnly) updateFilter({ hqOnly: pressed })
+                    }}
+                    class={filterChipVariants({ tone: 'neutral', size: 'compact' })}
+                  >
+                    仅可 HQ
+                  </ToggleButton>
+                </Show>
                 <ToggleButton
                   pressed={filter().craftableOnly}
                   onChange={(pressed) => {
@@ -913,7 +1083,7 @@ export default function ItemsPage() {
                   </div>
                 </div>
 
-                {/* 下半部：通栏横排「筛选条件」条，统领上方全部 4 个大类且单行恒定高度零跳动 */}
+                {/* 下半部：通栏横排「筛选条件」条，统领上方全部 4 个大类 */}
                 <div
                   data-tablet-filters=""
                   aria-label="筛选条件"
@@ -943,6 +1113,50 @@ export default function ItemsPage() {
                           )
                         }}
                       </For>
+                    </div>
+                  </Show>
+
+                  <Show when={showJob()}>
+                    <div class="flex items-center gap-1">
+                      <span class="shrink-0 text-xs text-muted-foreground">职业</span>
+                      <ArmorJobSelect
+                        value={filter().job}
+                        onChange={(job) => updateFilter({ job })}
+                        triggerClass="h-7 w-28 px-2"
+                      />
+                    </div>
+                  </Show>
+
+                  <Show when={showEquipLevel()}>
+                    <div class="flex items-center gap-1">
+                      <span class="shrink-0 text-xs text-muted-foreground">等级</span>
+                      <Input
+                        type="text"
+                        inputmode="numeric"
+                        aria-label="最低装备等级"
+                        placeholder="最低"
+                        value={elMinDraft()}
+                        onInput={(e) => {
+                          const val = e.currentTarget.value.replace(/[^\d]/g, '').slice(0, 3)
+                          setElMinDraft(val)
+                          scheduleElUpdate(val, elMaxDraft())
+                        }}
+                        class="h-7 w-12 px-1 text-center text-xs tabular-nums"
+                      />
+                      <span class="text-xs text-muted-foreground" aria-hidden="true">–</span>
+                      <Input
+                        type="text"
+                        inputmode="numeric"
+                        aria-label="最高装备等级"
+                        placeholder="最高"
+                        value={elMaxDraft()}
+                        onInput={(e) => {
+                          const val = e.currentTarget.value.replace(/[^\d]/g, '').slice(0, 3)
+                          setElMaxDraft(val)
+                          scheduleElUpdate(elMinDraft(), val)
+                        }}
+                        class="h-7 w-12 px-1 text-center text-xs tabular-nums"
+                      />
                     </div>
                   </Show>
 
@@ -981,15 +1195,17 @@ export default function ItemsPage() {
 
                   <div class="flex items-center gap-1">
                     <span class="shrink-0 text-xs text-muted-foreground">属性</span>
-                    <ToggleButton
-                      pressed={filter().hqOnly}
-                      onChange={(pressed) => {
-                        if (pressed !== filter().hqOnly) updateFilter({ hqOnly: pressed })
-                      }}
-                      class={filterChipVariants({ tone: 'neutral', size: 'tight' })}
-                    >
-                      仅可 HQ
-                    </ToggleButton>
+                    <Show when={showHq()}>
+                      <ToggleButton
+                        pressed={filter().hqOnly}
+                        onChange={(pressed) => {
+                          if (pressed !== filter().hqOnly) updateFilter({ hqOnly: pressed })
+                        }}
+                        class={filterChipVariants({ tone: 'neutral', size: 'tight' })}
+                      >
+                        仅可 HQ
+                      </ToggleButton>
+                    </Show>
                     <ToggleButton
                       pressed={filter().craftableOnly}
                       onChange={(pressed) => {
@@ -1270,7 +1486,7 @@ export default function ItemsPage() {
                 aria-hidden={!filtersOpen() ? 'true' : undefined}
               >
                 <div class="min-h-0 overflow-hidden">
-                  <div class="flex flex-wrap items-center gap-x-5 gap-y-2.5 rounded-lg border bg-card/60 px-3.5 py-2.5">
+                  <div data-mobile-filters="" class="flex flex-wrap items-center gap-x-5 gap-y-2.5 rounded-lg border bg-card/60 px-3.5 py-2.5">
                     <Show when={showRarity()}>
                       <div class="flex flex-wrap items-center gap-1.5">
                         <span class="mr-1 text-xs font-medium text-muted-foreground">稀有度</span>
@@ -1298,6 +1514,50 @@ export default function ItemsPage() {
                             )
                           }}
                         </For>
+                      </div>
+                    </Show>
+
+                    <Show when={showJob()}>
+                      <div class="flex items-center gap-1.5">
+                        <span class="mr-1 text-xs font-medium text-muted-foreground">职业</span>
+                        <ArmorJobSelect
+                          value={filter().job}
+                          onChange={(job) => updateFilter({ job })}
+                          triggerClass="h-8 w-36 px-2.5"
+                        />
+                      </div>
+                    </Show>
+
+                    <Show when={showEquipLevel()}>
+                      <div class="flex items-center gap-1.5">
+                        <span class="mr-1 text-xs font-medium text-muted-foreground">等级</span>
+                        <Input
+                          type="text"
+                          inputmode="numeric"
+                          aria-label="最低装备等级"
+                          placeholder="最低"
+                          value={elMinDraft()}
+                          onInput={(e) => {
+                            const val = e.currentTarget.value.replace(/[^\d]/g, '').slice(0, 3)
+                            setElMinDraft(val)
+                            scheduleElUpdate(val, elMaxDraft())
+                          }}
+                          class="h-8 w-16 px-2 text-center text-xs tabular-nums"
+                        />
+                        <span class="text-xs text-muted-foreground" aria-hidden="true">–</span>
+                        <Input
+                          type="text"
+                          inputmode="numeric"
+                          aria-label="最高装备等级"
+                          placeholder="最高"
+                          value={elMaxDraft()}
+                          onInput={(e) => {
+                            const val = e.currentTarget.value.replace(/[^\d]/g, '').slice(0, 3)
+                            setElMaxDraft(val)
+                            scheduleElUpdate(elMinDraft(), val)
+                          }}
+                          class="h-8 w-16 px-2 text-center text-xs tabular-nums"
+                        />
                       </div>
                     </Show>
 
@@ -1336,15 +1596,17 @@ export default function ItemsPage() {
 
                     <div class="flex flex-wrap items-center gap-1.5">
                       <span class="mr-1 text-xs font-medium text-muted-foreground">属性</span>
-                      <ToggleButton
-                        pressed={filter().hqOnly}
-                        onChange={(pressed) => {
-                          if (pressed !== filter().hqOnly) updateFilter({ hqOnly: pressed })
-                        }}
-                        class={filterChipVariants({ tone: 'neutral' })}
-                      >
-                        仅可 HQ
-                      </ToggleButton>
+                      <Show when={showHq()}>
+                        <ToggleButton
+                          pressed={filter().hqOnly}
+                          onChange={(pressed) => {
+                            if (pressed !== filter().hqOnly) updateFilter({ hqOnly: pressed })
+                          }}
+                          class={filterChipVariants({ tone: 'neutral' })}
+                        >
+                          仅可 HQ
+                        </ToggleButton>
+                      </Show>
                       <ToggleButton
                         pressed={filter().craftableOnly}
                         onChange={(pressed) => {
@@ -1388,15 +1650,25 @@ export default function ItemsPage() {
                       onRemove={() => updateFilter({ rarity: 'all' })}
                     />
                   </Show>
+                  <Show when={showJob() && filter().job !== null}>
+                    <ActiveChip
+                      label={`职业: ${getMarketJobLabel(filter().job)}`}
+                      onRemove={() => updateFilter({ job: null })}
+                    />
+                  </Show>
+                  <Show when={showEquipLevel() && (filter().equipLevelMin !== null || filter().equipLevelMax !== null)}>
+                    <ActiveChip
+                      label={formatRangeChip('等级', filter().equipLevelMin, filter().equipLevelMax)}
+                      onRemove={() => {
+                        setElMinDraft('')
+                        setElMaxDraft('')
+                        updateFilter({ equipLevelMin: null, equipLevelMax: null })
+                      }}
+                    />
+                  </Show>
                   <Show when={showIlvl() && (filter().ilvlMin !== null || filter().ilvlMax !== null)}>
                     <ActiveChip
-                      label={
-                        filter().ilvlMin !== null && filter().ilvlMax !== null
-                          ? `品级: ${filter().ilvlMin}–${filter().ilvlMax}`
-                          : filter().ilvlMin !== null
-                            ? `品级: ≥${filter().ilvlMin}`
-                            : `品级: ≤${filter().ilvlMax}`
-                      }
+                      label={formatRangeChip('品级', filter().ilvlMin, filter().ilvlMax)}
                       onRemove={() => {
                         setIlvlMinDraft('')
                         setIlvlMaxDraft('')
@@ -1404,7 +1676,7 @@ export default function ItemsPage() {
                       }}
                     />
                   </Show>
-                  <Show when={filter().hqOnly}>
+                  <Show when={showHq() && filter().hqOnly}>
                     <ActiveChip label="仅可 HQ" onRemove={() => updateFilter({ hqOnly: false })} />
                   </Show>
                   <Show when={filter().craftableOnly}>
@@ -1480,15 +1752,25 @@ export default function ItemsPage() {
                       onRemove={() => updateFilter({ rarity: 'all' })}
                     />
                   </Show>
+                  <Show when={showJob() && filter().job !== null}>
+                    <ActiveChip
+                      label={`职业: ${getMarketJobLabel(filter().job)}`}
+                      onRemove={() => updateFilter({ job: null })}
+                    />
+                  </Show>
+                  <Show when={showEquipLevel() && (filter().equipLevelMin !== null || filter().equipLevelMax !== null)}>
+                    <ActiveChip
+                      label={formatRangeChip('等级', filter().equipLevelMin, filter().equipLevelMax)}
+                      onRemove={() => {
+                        setElMinDraft('')
+                        setElMaxDraft('')
+                        updateFilter({ equipLevelMin: null, equipLevelMax: null })
+                      }}
+                    />
+                  </Show>
                   <Show when={showIlvl() && (filter().ilvlMin !== null || filter().ilvlMax !== null)}>
                     <ActiveChip
-                      label={
-                        filter().ilvlMin !== null && filter().ilvlMax !== null
-                          ? `品级: ${filter().ilvlMin}–${filter().ilvlMax}`
-                          : filter().ilvlMin !== null
-                            ? `品级: ≥${filter().ilvlMin}`
-                            : `品级: ≤${filter().ilvlMax}`
-                      }
+                      label={formatRangeChip('品级', filter().ilvlMin, filter().ilvlMax)}
                       onRemove={() => {
                         setIlvlMinDraft('')
                         setIlvlMaxDraft('')
@@ -1496,7 +1778,7 @@ export default function ItemsPage() {
                       }}
                     />
                   </Show>
-                  <Show when={filter().hqOnly}>
+                  <Show when={showHq() && filter().hqOnly}>
                     <ActiveChip label="仅可 HQ" onRemove={() => updateFilter({ hqOnly: false })} />
                   </Show>
                   <Show when={filter().craftableOnly}>

@@ -36,12 +36,37 @@ export interface MarketCatalogFilter {
   group: MarketCategoryGroup
   category: number | null
   rarity: MarketRarity
+  equipLevelMin: number | null
+  equipLevelMax: number | null
   ilvlMin: number | null
   ilvlMax: number | null
+  job: number | null
   hqOnly: boolean
   craftableOnly: boolean
   npcShopOnly: boolean
   sort: MarketSortKey
+}
+
+export interface MarketGroupFilterCapabilities {
+  equipLevel: boolean
+  ilvl: boolean
+  job: boolean
+  hq: boolean
+  rarity: boolean
+  craftable: boolean
+  npc: boolean
+}
+
+export interface MarketJobOption {
+  id: number
+  name: string
+  abbr: string
+  role: string
+}
+
+export interface MarketJobRoleGroup {
+  role: string
+  jobs: readonly MarketJobOption[]
 }
 
 export interface MarketCatalogLookup {
@@ -49,6 +74,7 @@ export interface MarketCatalogLookup {
   hasRecipe: (itemId: number) => boolean
   hasNpcShop: (itemId: number) => boolean
   hasCatalogMeta?: boolean
+  hasEquipMeta?: boolean
 }
 
 export const MARKET_CATEGORY_GROUPS: readonly MarketCategoryGroupOption[] = [
@@ -197,12 +223,172 @@ export const DEFAULT_MARKET_CATALOG_FILTER: MarketCatalogFilter = {
   group: 'all',
   category: null,
   rarity: 'all',
+  equipLevelMin: null,
+  equipLevelMax: null,
   ilvlMin: null,
   ilvlMax: null,
+  job: null,
   hqOnly: false,
   craftableOnly: false,
   npcShopOnly: false,
   sort: 'default',
+}
+
+/**
+ * 面向防具职业下拉选择器的职能分组列表（34 个特职与生产/采集职业，不含 2.0 基础职业以防重复刷屏）。
+ * 来源：icexiv-db `ClassJob.csv` + `ClassJobCategory.csv`。
+ */
+export const MARKET_JOB_ROLE_GROUPS: readonly MarketJobRoleGroup[] = [
+  {
+    role: '防护',
+    jobs: [
+      { id: 19, name: '骑士', abbr: 'PLD', role: '防护' },
+      { id: 21, name: '战士', abbr: 'WAR', role: '防护' },
+      { id: 32, name: '暗黑骑士', abbr: 'DRK', role: '防护' },
+      { id: 37, name: '绝枪战士', abbr: 'GNB', role: '防护' },
+    ],
+  },
+  {
+    role: '治疗',
+    jobs: [
+      { id: 24, name: '白魔法师', abbr: 'WHM', role: '治疗' },
+      { id: 28, name: '学者', abbr: 'SCH', role: '治疗' },
+      { id: 33, name: '占星术士', abbr: 'AST', role: '治疗' },
+      { id: 40, name: '贤者', abbr: 'SGE', role: '治疗' },
+    ],
+  },
+  {
+    role: '近战',
+    jobs: [
+      { id: 20, name: '武僧', abbr: 'MNK', role: '近战' },
+      { id: 22, name: '龙骑士', abbr: 'DRG', role: '近战' },
+      { id: 30, name: '忍者', abbr: 'NIN', role: '近战' },
+      { id: 34, name: '武士', abbr: 'SAM', role: '近战' },
+      { id: 39, name: '钐镰客', abbr: 'RPR', role: '近战' },
+      { id: 41, name: '蝰蛇剑士', abbr: 'VPR', role: '近战' },
+      { id: 43, name: '驯兽师', abbr: 'BST', role: '近战' },
+    ],
+  },
+  {
+    role: '远敏',
+    jobs: [
+      { id: 23, name: '吟游诗人', abbr: 'BRD', role: '远敏' },
+      { id: 31, name: '机工士', abbr: 'MCH', role: '远敏' },
+      { id: 38, name: '舞者', abbr: 'DNC', role: '远敏' },
+    ],
+  },
+  {
+    role: '法系',
+    jobs: [
+      { id: 25, name: '黑魔法师', abbr: 'BLM', role: '法系' },
+      { id: 27, name: '召唤师', abbr: 'SMN', role: '法系' },
+      { id: 35, name: '赤魔法师', abbr: 'RDM', role: '法系' },
+      { id: 42, name: '绘灵法师', abbr: 'PCT', role: '法系' },
+      { id: 36, name: '青魔法师', abbr: 'BLU', role: '法系' },
+    ],
+  },
+  {
+    role: '能工巧匠',
+    jobs: [
+      { id: 8, name: '刻木匠', abbr: 'CRP', role: '能工巧匠' },
+      { id: 9, name: '锻铁匠', abbr: 'BSM', role: '能工巧匠' },
+      { id: 10, name: '铸甲匠', abbr: 'ARM', role: '能工巧匠' },
+      { id: 11, name: '雕金匠', abbr: 'GSM', role: '能工巧匠' },
+      { id: 12, name: '制革匠', abbr: 'LTW', role: '能工巧匠' },
+      { id: 13, name: '裁衣匠', abbr: 'WVR', role: '能工巧匠' },
+      { id: 14, name: '炼金术士', abbr: 'ALC', role: '能工巧匠' },
+      { id: 15, name: '烹调师', abbr: 'CUL', role: '能工巧匠' },
+    ],
+  },
+  {
+    role: '大地使者',
+    jobs: [
+      { id: 16, name: '采矿工', abbr: 'MIN', role: '大地使者' },
+      { id: 17, name: '园艺工', abbr: 'BTN', role: '大地使者' },
+      { id: 18, name: '捕鱼人', abbr: 'FSH', role: '大地使者' },
+    ],
+  },
+]
+
+const MARKET_JOBS_BY_ID = new Map<number, MarketJobOption>(
+  MARKET_JOB_ROLE_GROUPS.flatMap((g) => g.jobs.map((j) => [j.id, j] as const)),
+)
+
+/**
+ * 可交易装备涉及的 53 个 ClassJobCategory ID → 可装备该类的职业 ID 集合。
+ */
+const CLASS_JOB_CATEGORY_RAW: Readonly<Record<number, readonly number[]>> = {
+  1: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43],
+  9: [8],
+  10: [9],
+  11: [10],
+  12: [11],
+  13: [12],
+  14: [13],
+  15: [14],
+  16: [15],
+  17: [16],
+  18: [17],
+  19: [18],
+  29: [28],
+  30: [1, 2, 3, 4, 5, 19, 20, 21, 22, 23, 29, 30, 31, 32, 34, 37, 38, 39, 41, 43],
+  31: [6, 7, 24, 25, 26, 27, 28, 33, 35, 36, 40, 42],
+  32: [16, 17, 18],
+  33: [8, 9, 10, 11, 12, 13, 14, 15],
+  34: [1, 2, 3, 4, 5, 6, 7, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43],
+  38: [1, 19],
+  41: [2, 20],
+  44: [3, 21],
+  47: [4, 22],
+  50: [5, 23],
+  53: [6, 24],
+  55: [7, 25],
+  56: [1, 6, 7, 19, 24, 25, 43],
+  57: [1, 7, 19, 25, 43],
+  58: [1, 6, 19, 24, 43],
+  59: [1, 3, 19, 21, 32, 37],
+  60: [1, 3, 4, 19, 21, 22, 32, 37, 39],
+  63: [7, 25, 26, 27, 35, 36, 42],
+  64: [6, 24, 28, 33, 40],
+  65: [2, 20, 34, 43],
+  66: [5, 23, 31, 38],
+  68: [26, 27, 28],
+  69: [26, 27],
+  76: [4, 22, 39],
+  84: [2, 4, 20, 22, 34, 39, 43],
+  93: [29, 30],
+  96: [31],
+  98: [32],
+  99: [33],
+  102: [2, 20, 29, 30, 34, 41, 43],
+  103: [29, 30, 41],
+  105: [5, 23, 29, 30, 31, 38, 41],
+  111: [34],
+  112: [35],
+  149: [37],
+  150: [38],
+  180: [39],
+  181: [40],
+  196: [41],
+  197: [42],
+}
+
+export const CLASS_JOB_CATEGORY_JOBS: ReadonlyMap<number, ReadonlySet<number>> = new Map(
+  Object.entries(CLASS_JOB_CATEGORY_RAW).map(([id, jobs]) => [Number(id), new Set(jobs)]),
+)
+
+export function getMarketJobOption(jobId: number | null | undefined): MarketJobOption | undefined {
+  if (jobId == null) return undefined
+  return MARKET_JOBS_BY_ID.get(jobId)
+}
+
+export function getMarketJobLabel(jobId: number | null | undefined): string {
+  return getMarketJobOption(jobId)?.name ?? '全部职业'
+}
+
+export function jobMatchesClassJobCategory(jobCategory: number | undefined, jobId: number): boolean {
+  if (!jobCategory) return false
+  return CLASS_JOB_CATEGORY_JOBS.get(jobCategory)?.has(jobId) ?? false
 }
 
 export function getMarketSubCategory(id: number | null | undefined): MarketSubCategory | undefined {
@@ -222,14 +408,30 @@ export function getSubCategoriesForGroup(group: MarketCategoryGroup): readonly M
   return group === 'all' ? MARKET_SUBCATEGORIES : SUBCATEGORIES_BY_GROUP[group]
 }
 
-/** 房屋类可交易物品 100% 为普通（白）品质，不展示稀有度筛选避免空筛。 */
-export function groupSupportsRarity(group: MarketCategoryGroup): boolean {
-  return group !== 'housing'
+/**
+ * 大类筛选能力矩阵：决定各市场大类支持哪些筛选维度，并在切换大类时自动清除不适用条件。
+ */
+export function getGroupFilterCapabilities(group: MarketCategoryGroup): MarketGroupFilterCapabilities {
+  switch (group) {
+    case 'all':
+      return { equipLevel: true, ilvl: true, job: false, hq: true, rarity: true, craftable: true, npc: true }
+    case 'weapon':
+      return { equipLevel: true, ilvl: true, job: false, hq: true, rarity: true, craftable: true, npc: true }
+    case 'armor':
+      return { equipLevel: true, ilvl: true, job: true, hq: true, rarity: true, craftable: true, npc: true }
+    case 'item':
+      return { equipLevel: false, ilvl: true, job: false, hq: true, rarity: true, craftable: true, npc: true }
+    case 'housing':
+      return { equipLevel: false, ilvl: false, job: false, hq: false, rarity: true, craftable: true, npc: true }
+  }
 }
 
-/** 仅武器与防具拥有装等（ilvl），物品/房屋大类下不展示装等筛选。 */
+export function groupSupportsRarity(group: MarketCategoryGroup): boolean {
+  return getGroupFilterCapabilities(group).rarity
+}
+
 export function groupSupportsItemLevel(group: MarketCategoryGroup): boolean {
-  return group === 'all' || group === 'weapon' || group === 'armor'
+  return getGroupFilterCapabilities(group).ilvl
 }
 
 export function getRarityLabel(rarity: MarketRarity): string {
@@ -246,6 +448,17 @@ function parsePositiveInt(value: unknown): number | null {
   if (!/^\d+$/.test(text)) return null
   const num = Number(text)
   return Number.isSafeInteger(num) && num > 0 ? num : null
+}
+
+function parseEquipLevel(value: unknown): number | null {
+  const num = parsePositiveInt(value)
+  if (num === null) return null
+  return Math.min(100, Math.max(1, num))
+}
+
+function parseJobId(value: unknown): number | null {
+  const num = parsePositiveInt(value)
+  return num !== null && MARKET_JOBS_BY_ID.has(num) ? num : null
 }
 
 function parseGroup(value: unknown): MarketCategoryGroup {
@@ -267,6 +480,35 @@ function parseFlag(value: unknown): boolean {
   return value === '1' || value === 'true'
 }
 
+/**
+ * 根据目标大类的能力矩阵清洗筛选状态，杜绝跨组切换后残留不适用条件（防幽灵筛选）。
+ */
+export function sanitizeMarketCatalogFilter(filter: MarketCatalogFilter): MarketCatalogFilter {
+  const validCat = filter.category !== null && SUBCATEGORY_BY_ID.has(filter.category) ? filter.category : null
+  const group: MarketCategoryGroup = validCat !== null ? SUBCATEGORY_BY_ID.get(validCat)!.group : filter.group
+  const caps = getGroupFilterCapabilities(group)
+  const sort: MarketSortKey =
+    !caps.ilvl && (filter.sort === 'ilvl-desc' || filter.sort === 'ilvl-asc')
+      ? 'default'
+      : filter.sort
+
+  return {
+    query: filter.query,
+    group,
+    category: validCat,
+    rarity: caps.rarity ? filter.rarity : 'all',
+    equipLevelMin: caps.equipLevel ? parseEquipLevel(filter.equipLevelMin) : null,
+    equipLevelMax: caps.equipLevel ? parseEquipLevel(filter.equipLevelMax) : null,
+    ilvlMin: caps.ilvl ? parsePositiveInt(filter.ilvlMin) : null,
+    ilvlMax: caps.ilvl ? parsePositiveInt(filter.ilvlMax) : null,
+    job: caps.job ? parseJobId(filter.job) : null,
+    hqOnly: caps.hq ? filter.hqOnly : false,
+    craftableOnly: caps.craftable ? filter.craftableOnly : false,
+    npcShopOnly: caps.npc ? filter.npcShopOnly : false,
+    sort,
+  }
+}
+
 export type RawSearchParams = Record<string, string | string[] | undefined>
 
 function readParam(params: RawSearchParams | URLSearchParams, key: string): string | undefined {
@@ -284,57 +526,50 @@ export function parseMarketCatalogParams(params: RawSearchParams | URLSearchPara
   const validCat = rawCat !== null && SUBCATEGORY_BY_ID.has(rawCat) ? rawCat : null
   const rawGroup = parseGroup(readParam(params, 'group'))
   const group: MarketCategoryGroup = validCat !== null
-    ? (SUBCATEGORY_BY_ID.get(validCat)!.group)
+    ? SUBCATEGORY_BY_ID.get(validCat)!.group
     : rawGroup
-  const rawRarity = parseRarity(readParam(params, 'rarity'))
-  const rarity: MarketRarity = groupSupportsRarity(group) ? rawRarity : 'all'
-  const ilvlMin = groupSupportsItemLevel(group) ? parsePositiveInt(readParam(params, 'ilvlMin')) : null
-  const ilvlMax = groupSupportsItemLevel(group) ? parsePositiveInt(readParam(params, 'ilvlMax')) : null
-  const hqOnly = parseFlag(readParam(params, 'hq'))
-  const craftableOnly = parseFlag(readParam(params, 'craft'))
-  const npcShopOnly = parseFlag(readParam(params, 'npc'))
-  const sort = parseSort(readParam(params, 'sort'))
   const page = parsePositiveInt(readParam(params, 'page')) ?? 1
 
-  return {
-    filter: {
-      query,
-      group,
-      category: validCat,
-      rarity,
-      ilvlMin,
-      ilvlMax,
-      hqOnly,
-      craftableOnly,
-      npcShopOnly,
-      sort,
-    },
-    page,
-  }
+  const filter = sanitizeMarketCatalogFilter({
+    query,
+    group,
+    category: validCat,
+    rarity: parseRarity(readParam(params, 'rarity')),
+    equipLevelMin: parseEquipLevel(readParam(params, 'elMin')),
+    equipLevelMax: parseEquipLevel(readParam(params, 'elMax')),
+    ilvlMin: parsePositiveInt(readParam(params, 'ilvlMin')),
+    ilvlMax: parsePositiveInt(readParam(params, 'ilvlMax')),
+    job: parseJobId(readParam(params, 'job')),
+    hqOnly: parseFlag(readParam(params, 'hq')),
+    craftableOnly: parseFlag(readParam(params, 'craft')),
+    npcShopOnly: parseFlag(readParam(params, 'npc')),
+    sort: parseSort(readParam(params, 'sort')),
+  })
+
+  return { filter, page }
 }
 
 export function buildMarketCatalogParamsRecord(
   filter: MarketCatalogFilter,
   page = 1,
 ): Record<string, string | undefined> {
-  const q = filter.query.trim()
-  const cat = filter.category !== null && SUBCATEGORY_BY_ID.has(filter.category) ? filter.category : null
-  const group = cat !== null ? SUBCATEGORY_BY_ID.get(cat)!.group : filter.group
-  const rarity = groupSupportsRarity(group) ? filter.rarity : 'all'
-  const ilvlMin = groupSupportsItemLevel(group) ? filter.ilvlMin : null
-  const ilvlMax = groupSupportsItemLevel(group) ? filter.ilvlMax : null
+  const clean = sanitizeMarketCatalogFilter(filter)
+  const q = clean.query.trim()
 
   return {
     q: q || undefined,
-    group: group !== 'all' ? group : undefined,
-    cat: cat !== null ? String(cat) : undefined,
-    rarity: rarity !== 'all' ? rarity : undefined,
-    ilvlMin: ilvlMin !== null ? String(ilvlMin) : undefined,
-    ilvlMax: ilvlMax !== null ? String(ilvlMax) : undefined,
-    hq: filter.hqOnly ? '1' : undefined,
-    craft: filter.craftableOnly ? '1' : undefined,
-    npc: filter.npcShopOnly ? '1' : undefined,
-    sort: filter.sort !== 'default' ? filter.sort : undefined,
+    group: clean.group !== 'all' ? clean.group : undefined,
+    cat: clean.category !== null ? String(clean.category) : undefined,
+    rarity: clean.rarity !== 'all' ? clean.rarity : undefined,
+    elMin: clean.equipLevelMin !== null ? String(clean.equipLevelMin) : undefined,
+    elMax: clean.equipLevelMax !== null ? String(clean.equipLevelMax) : undefined,
+    ilvlMin: clean.ilvlMin !== null ? String(clean.ilvlMin) : undefined,
+    ilvlMax: clean.ilvlMax !== null ? String(clean.ilvlMax) : undefined,
+    job: clean.job !== null ? String(clean.job) : undefined,
+    hq: clean.hqOnly ? '1' : undefined,
+    craft: clean.craftableOnly ? '1' : undefined,
+    npc: clean.npcShopOnly ? '1' : undefined,
+    sort: clean.sort !== 'default' ? clean.sort : undefined,
     page: page > 1 ? String(page) : undefined,
   }
 }
@@ -349,12 +584,15 @@ export function buildMarketCatalogUrlSearch(filter: MarketCatalogFilter, page = 
 }
 
 export function countActiveAdvancedFilters(filter: MarketCatalogFilter): number {
+  const caps = getGroupFilterCapabilities(filter.group)
   let count = 0
-  if (groupSupportsRarity(filter.group) && filter.rarity !== 'all') count++
-  if (groupSupportsItemLevel(filter.group) && (filter.ilvlMin !== null || filter.ilvlMax !== null)) count++
-  if (filter.hqOnly) count++
-  if (filter.craftableOnly) count++
-  if (filter.npcShopOnly) count++
+  if (caps.rarity && filter.rarity !== 'all') count++
+  if (caps.equipLevel && (filter.equipLevelMin !== null || filter.equipLevelMax !== null)) count++
+  if (caps.ilvl && (filter.ilvlMin !== null || filter.ilvlMax !== null)) count++
+  if (caps.job && filter.job !== null) count++
+  if (caps.hq && filter.hqOnly) count++
+  if (caps.craftable && filter.craftableOnly) count++
+  if (caps.npc && filter.npcShopOnly) count++
   return count
 }
 
@@ -385,8 +623,8 @@ function matchRelevanceScore(itemId: number, nameLower: string, queryLower: stri
 
 /**
  * 纯函数过滤并排序可交易物品列表。
- * 当 `lookup.hasCatalogMeta === false`（旧版不含 c/il/ra 的 market.json）时，
- * 依赖分类/装等/稀有度的条件会自动宽容降级而非误杀全部结果。
+ * 当 `lookup.hasCatalogMeta === false`（旧版不含 c/il/ra）或 `lookup.hasEquipMeta === false`（旧版不含 el/jc）时，
+ * 对应维度的过滤会自动宽容降级而非误杀全部结果。
  */
 export function filterMarketCatalogItems(
   marketableIds: readonly number[],
@@ -395,12 +633,18 @@ export function filterMarketCatalogItems(
 ): number[] {
   const q = filter.query.trim().toLowerCase()
   const useCatalogMeta = lookup.hasCatalogMeta !== false
-  const effectiveRarity = useCatalogMeta && groupSupportsRarity(filter.group) && filter.rarity !== 'all'
+  const useEquipMeta = useCatalogMeta && lookup.hasEquipMeta !== false
+  const caps = getGroupFilterCapabilities(filter.group)
+
+  const effectiveRarity = useCatalogMeta && caps.rarity && filter.rarity !== 'all'
     ? Number(filter.rarity)
     : null
-  const useIlvl = useCatalogMeta && groupSupportsItemLevel(filter.group)
-  const ilvlMin = useIlvl ? filter.ilvlMin : null
-  const ilvlMax = useIlvl ? filter.ilvlMax : null
+  const elMin = useEquipMeta && caps.equipLevel ? filter.equipLevelMin : null
+  const elMax = useEquipMeta && caps.equipLevel ? filter.equipLevelMax : null
+  const ilvlMin = useCatalogMeta && caps.ilvl ? filter.ilvlMin : null
+  const ilvlMax = useCatalogMeta && caps.ilvl ? filter.ilvlMax : null
+  const targetJob = useEquipMeta && caps.job ? filter.job : null
+  const effectiveHqOnly = caps.hq && filter.hqOnly
   const targetCategory = useCatalogMeta ? filter.category : null
   const targetGroup = useCatalogMeta && targetCategory === null && filter.group !== 'all' ? filter.group : null
 
@@ -434,13 +678,19 @@ export function filterMarketCatalogItems(
       if (itemRarity !== effectiveRarity) continue
     }
 
+    const equipLevel = info?.equipLevel ?? 0
+    if (elMin !== null && (equipLevel <= 0 || equipLevel < elMin)) continue
+    if (elMax !== null && (equipLevel <= 0 || equipLevel > elMax)) continue
+
     const ilvl = info?.itemLevel ?? 0
     if (ilvlMin !== null && (ilvl <= 0 || ilvl < ilvlMin)) continue
     if (ilvlMax !== null && (ilvl <= 0 || ilvl > ilvlMax)) continue
 
-    if (filter.hqOnly && !info?.canBeHq) continue
-    if (filter.craftableOnly && !lookup.hasRecipe(id)) continue
-    if (filter.npcShopOnly && !lookup.hasNpcShop(id)) continue
+    if (targetJob !== null && !jobMatchesClassJobCategory(info?.jobCategory, targetJob)) continue
+
+    if (effectiveHqOnly && !info?.canBeHq) continue
+    if (caps.craftable && filter.craftableOnly && !lookup.hasRecipe(id)) continue
+    if (caps.npc && filter.npcShopOnly && !lookup.hasNpcShop(id)) continue
 
     matched.push({
       id,

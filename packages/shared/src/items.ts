@@ -14,8 +14,12 @@ export interface ItemInfo {
   canBeHq: boolean
   /** ItemSearchCategory ID（仅可交易物品） */
   searchCategory?: number
-  /** 物品等级 Level{Item}（仅可交易武器/防具） */
+  /** 物品等级 Level{Item} */
   itemLevel?: number
+  /** 装备等级 Level{Equip}（1–100，仅可交易装备） */
+  equipLevel?: number
+  /** 适用职业分类 ClassJobCategory ID（仅可交易装备） */
+  jobCategory?: number
   /** 稀有度：1=普通(白)、2=精良(绿)、3=稀有(蓝)；未提供时视为 1 */
   rarity?: number
 }
@@ -65,6 +69,8 @@ type ItemsPayload = Record<
     canBeHq?: boolean
     c?: number
     il?: number
+    el?: number
+    jc?: number
     ra?: number
     r?: readonly RawMarketProfileRecipe[]
     s?: RawMarketProfileSource
@@ -73,6 +79,7 @@ type ItemsPayload = Record<
 
 let itemsCache = new Map<number, ItemInfo>()
 let itemsHaveCatalogMeta = false
+let itemsHaveEquipMeta = false
 let itemsLoaded = false
 let itemCount = 0
 let itemsCommit = ''
@@ -131,34 +138,45 @@ async function fetchItems(expectedSha256?: string) {
     return {
       items: normalized.items,
       hasCatalogMeta: normalized.hasCatalogMeta,
+      hasEquipMeta: normalized.hasEquipMeta,
       relations: decodeMarketProfileRelations(payload),
     }
   })
 }
 
-function normalizeItems(payload: ItemsPayload): { items: Map<number, ItemInfo>; hasCatalogMeta: boolean } {
+function normalizeItems(payload: ItemsPayload): {
+  items: Map<number, ItemInfo>
+  hasCatalogMeta: boolean
+  hasEquipMeta: boolean
+} {
   const map = new Map<number, ItemInfo>()
   let hasCatalogMeta = false
+  let hasEquipMeta = false
 
   for (const [id, info] of Object.entries(payload)) {
     const itemId = Number(id)
     if (Number.isSafeInteger(itemId) && itemId > 0 && typeof info?.name === 'string' && info.name.trim()) {
       const searchCategory = Number.isSafeInteger(info.c) && (info.c as number) > 0 ? (info.c as number) : undefined
       const itemLevel = Number.isSafeInteger(info.il) && (info.il as number) > 0 ? (info.il as number) : undefined
+      const equipLevel = Number.isSafeInteger(info.el) && (info.el as number) > 0 ? (info.el as number) : undefined
+      const jobCategory = Number.isSafeInteger(info.jc) && (info.jc as number) > 0 ? (info.jc as number) : undefined
       const rarity = Number.isSafeInteger(info.ra) && (info.ra as number) > 1 ? (info.ra as number) : undefined
       if (searchCategory !== undefined) hasCatalogMeta = true
+      if (equipLevel !== undefined || jobCategory !== undefined) hasEquipMeta = true
       map.set(itemId, {
         name: info.name,
         icon: Number(info.icon ?? 0),
         canBeHq: info.canBeHq === true,
         ...(searchCategory !== undefined ? { searchCategory } : {}),
         ...(itemLevel !== undefined ? { itemLevel } : {}),
+        ...(equipLevel !== undefined ? { equipLevel } : {}),
+        ...(jobCategory !== undefined ? { jobCategory } : {}),
         ...(rarity !== undefined ? { rarity } : {}),
       })
     }
   }
   if (!map.size) throw new Error('物品数据为空或格式不正确')
-  return { items: map, hasCatalogMeta }
+  return { items: map, hasCatalogMeta, hasEquipMeta }
 }
 
 export async function loadItems(): Promise<void> {
@@ -176,6 +194,7 @@ export async function loadItems(): Promise<void> {
       const result = await fetchItems(sha256 || undefined)
       itemsCache = result.data.items
       itemsHaveCatalogMeta = result.data.hasCatalogMeta
+      itemsHaveEquipMeta = result.data.hasEquipMeta
       if (result.data.relations.hasData) {
         setItemRelationsMaps(
           result.data.relations.recipesByResult,
@@ -196,6 +215,7 @@ export async function loadItems(): Promise<void> {
       console.error('[Items] Failed to load: %s', err instanceof Error ? err.message : err)
       itemsCache = new Map()
       itemsHaveCatalogMeta = false
+      itemsHaveEquipMeta = false
       itemCount = 0
       setItemsStatus('error')
     } finally {
@@ -273,4 +293,9 @@ export function isItemsLoaded(): boolean {
 export function hasMarketCatalogMetadata(): boolean {
   trackItems()
   return itemsHaveCatalogMeta
+}
+
+export function hasMarketEquipMetadata(): boolean {
+  trackItems()
+  return itemsHaveEquipMeta
 }
