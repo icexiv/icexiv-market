@@ -18,7 +18,7 @@ const DebugPage = lazy(() => import('@xiv-market/ui/pages/debug'))
 function Layout(props: { children?: any }) {
   const location = useLocation()
   return (
-    <div class="min-h-screen bg-background text-foreground">
+    <div class="flex min-h-dvh flex-col bg-background text-foreground">
       {/* 内部 region-select 仍 lazy，其 chunk 失败由这个边界兜底（含"刷新页面"恢复） */}
       <ErrorBoundary>
         <Navbar

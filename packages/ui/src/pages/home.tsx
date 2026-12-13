@@ -1,23 +1,15 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js'
+import { createEffect, createMemo, For, Show } from 'solid-js'
 import { A, useNavigate, useSearchParams } from '@solidjs/router'
 import {
   cn,
   createQueryResource,
   fetchMarketableItems,
-  getItemIconUrl,
   getItemInfo,
-  getItemName,
   getMarketGroupForCategory,
-  getMarketSubCategory,
   hasMarketCatalogMetadata,
   itemsStatus,
-  loadItems,
-  searchQuickItems,
   type MarketConcreteGroup,
 } from '@xiv-market/shared'
-import { buttonVariants } from '../button'
-import { Input } from '../input'
-import { ItemIcon } from '../item-icon'
 import { PageHeader } from '../page-header'
 import { createHomeMarketListCache } from '../market-list'
 import { MarketShortcuts } from '../personal-market/market-shortcuts'
@@ -88,269 +80,6 @@ function CategoryGroupIcon(props: { group: MarketConcreteGroup }) {
   )
 }
 
-function DashboardQuickSearch(props: { marketableItems: readonly number[] | undefined; marketableLoading: boolean }) {
-  const navigate = useNavigate()
-  const [query, setQuery] = createSignal('')
-  const [isComposing, setIsComposing] = createSignal(false)
-  const [open, setOpen] = createSignal(false)
-  const [activeIndex, setActiveIndex] = createSignal(-1)
-  let containerRef: HTMLDivElement | undefined
-  let inputRef: HTMLInputElement | undefined
-
-  const trimmed = () => query().trim()
-  const requiresNames = () => /[^0-9]/.test(trimmed())
-  const ready = () => props.marketableItems !== undefined && (!requiresNames() || itemsStatus() === 'ready')
-
-  const results = createMemo(() => {
-    const q = trimmed()
-    if (!q || !ready()) return { matches: [] as number[], total: 0 }
-    return searchQuickItems(props.marketableItems!, q, 8)
-  })
-
-  createEffect(() => {
-    // Reset highlighted option whenever query changes.
-    trimmed()
-    setActiveIndex(-1)
-  })
-
-  onMount(() => {
-    const onPointerDown = (event: MouseEvent) => {
-      if (containerRef && event.target instanceof Node && !containerRef.contains(event.target)) {
-        setOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', onPointerDown)
-    onCleanup(() => {
-      document.removeEventListener('mousedown', onPointerDown)
-    })
-  })
-
-  const goToItemsSearch = () => {
-    const q = trimmed()
-    setOpen(false)
-    navigate(q ? `/items?q=${encodeURIComponent(q)}` : '/items')
-  }
-
-  const openItem = (itemId: number) => {
-    setOpen(false)
-    navigate(`/item/${itemId}`)
-  }
-
-  const handleKeyDown = (event: KeyboardEvent) => {
-    if (event.isComposing || isComposing()) return
-    const list = results().matches
-    if (event.key === 'Escape') {
-      if (open()) {
-        event.preventDefault()
-        setOpen(false)
-      }
-      return
-    }
-    if (event.key === 'ArrowDown') {
-      if (!trimmed()) return
-      event.preventDefault()
-      setOpen(true)
-      if (list.length > 0) {
-        setActiveIndex((prev) => (prev + 1 >= list.length ? 0 : prev + 1))
-      }
-      return
-    }
-    if (event.key === 'ArrowUp') {
-      if (!open() || list.length === 0) return
-      event.preventDefault()
-      setActiveIndex((prev) => (prev <= 0 ? list.length - 1 : prev - 1))
-      return
-    }
-    if (event.key === 'Enter') {
-      if (!trimmed()) return
-      event.preventDefault()
-      const idx = activeIndex()
-      if (open() && idx >= 0 && idx < list.length) {
-        openItem(list[idx])
-      } else {
-        goToItemsSearch()
-      }
-    }
-  }
-
-  const dropdownVisible = () => open() && trimmed().length > 0
-
-  return (
-    <div ref={containerRef} class="relative mb-6 flex flex-col gap-2 sm:flex-row sm:items-center">
-      <div class="relative flex-1">
-        <svg
-          class="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
-          xmlns="http://www.w3.org/2000/svg"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="11" cy="11" r="8" />
-          <path d="m21 21-4.3-4.3" />
-        </svg>
-        <Input
-          ref={(el) => { inputRef = el }}
-          type="text"
-          role="combobox"
-          aria-label="快速搜索可交易物品名称或 ID"
-          aria-autocomplete="list"
-          aria-expanded={dropdownVisible()}
-          aria-controls="dashboard-quick-search-list"
-          aria-activedescendant={
-            dropdownVisible() && activeIndex() >= 0
-              ? `quick-search-option-${results().matches[activeIndex()]}`
-              : undefined
-          }
-          placeholder="快速搜索物品名称或 ID，回车进入物品筛选..."
-          value={query()}
-          onFocus={() => { if (trimmed()) setOpen(true) }}
-          onInput={(e) => {
-            const val = e.currentTarget.value
-            setQuery(val)
-            if (!isComposing()) setOpen(val.trim().length > 0)
-          }}
-          onCompositionStart={() => setIsComposing(true)}
-          onCompositionEnd={(e) => {
-            setIsComposing(false)
-            setQuery(e.currentTarget.value)
-            setOpen(e.currentTarget.value.trim().length > 0)
-          }}
-          onKeyDown={handleKeyDown}
-          class="scroll-mt-16 pl-10 pr-10"
-        />
-        <Show when={query()}>
-          <button
-            type="button"
-            class="absolute right-2 top-1/2 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-            onClick={() => {
-              setQuery('')
-              setOpen(false)
-              inputRef?.focus()
-            }}
-            aria-label="清除搜索"
-            title="清除搜索"
-          >
-            <svg class="size-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M18 6 6 18" />
-              <path d="m6 6 12 12" />
-            </svg>
-          </button>
-        </Show>
-
-        <Show when={dropdownVisible()}>
-          <div
-            id="dashboard-quick-search-list"
-            role="listbox"
-            aria-label="搜索联想结果"
-            class="absolute left-0 right-0 top-[calc(100%+6px)] z-40 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-md"
-          >
-            <Show
-              when={ready()}
-              fallback={
-                <div class="flex items-center justify-between px-3 py-3 text-sm text-muted-foreground">
-                  <Show
-                    when={itemsStatus() === 'error'}
-                    fallback={<span>{props.marketableLoading ? '正在加载可交易物品索引...' : '正在加载物品名称...'}</span>}
-                  >
-                    <span>物品名称加载失败</span>
-                    <button
-                      type="button"
-                      class="cursor-pointer text-xs font-medium text-foreground underline"
-                      onClick={() => void loadItems()}
-                    >
-                      重试
-                    </button>
-                  </Show>
-                </div>
-              }
-            >
-              <Show
-                when={results().matches.length > 0}
-                fallback={
-                  <div class="px-3 py-4 text-center text-sm text-muted-foreground">
-                    未找到与「{trimmed()}」匹配的可交易物品
-                  </div>
-                }
-              >
-                <ul class="max-h-80 overflow-y-auto py-1">
-                  <For each={results().matches}>
-                    {(itemId, idx) => {
-                      const info = () => getItemInfo(itemId)
-                      const subCat = () => getMarketSubCategory(info()?.searchCategory)
-                      const isActive = () => activeIndex() === idx()
-                      return (
-                        <li
-                          id={`quick-search-option-${itemId}`}
-                          role="option"
-                          aria-selected={isActive()}
-                        >
-                          <A
-                            href={`/item/${itemId}`}
-                            onMouseEnter={() => setActiveIndex(idx())}
-                            onClick={() => setOpen(false)}
-                            class={cn(
-                              'flex items-center justify-between gap-3 px-3 py-2 text-sm transition-colors',
-                              isActive() ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60',
-                            )}
-                          >
-                            <span class="flex min-w-0 items-center gap-2.5">
-                              <ItemIcon urls={getItemIconUrl(itemId)} class="size-6 shrink-0 rounded" />
-                              <Show when={info()?.rarity === 2 || info()?.rarity === 3}>
-                                <span
-                                  class={cn(
-                                    'size-1.5 shrink-0 rounded-full',
-                                    info()?.rarity === 2 ? 'bg-[#267a36]' : 'bg-[#255ec2]',
-                                  )}
-                                  aria-hidden="true"
-                                />
-                              </Show>
-                              <span class="truncate font-medium">{getItemName(itemId)}</span>
-                            </span>
-                            <span class="shrink-0 text-xs text-muted-foreground tabular-nums">
-                              <Show when={subCat()}>{cat => <>{cat().name} · </>}</Show>
-                              <Show when={info()?.itemLevel}>{ilvl => <>品级 {ilvl()} · </>}</Show>
-                              #{itemId}
-                            </span>
-                          </A>
-                        </li>
-                      )
-                    }}
-                  </For>
-                </ul>
-                <div class="border-t bg-muted/30 px-3 py-2">
-                  <button
-                    type="button"
-                    onClick={goToItemsSearch}
-                    class="flex w-full cursor-pointer items-center justify-between text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-                  >
-                    <span>在物品页查看全部 {results().total.toLocaleString()} 条匹配结果</span>
-                    <span aria-hidden="true">Enter ↵</span>
-                  </button>
-                </div>
-              </Show>
-            </Show>
-          </div>
-        </Show>
-      </div>
-
-      <A
-        href={trimmed() ? `/items?q=${encodeURIComponent(trimmed())}` : '/items'}
-        class={cn(buttonVariants({ variant: 'outline' }), 'h-9 shrink-0 justify-center gap-1.5 px-3')}
-      >
-        <span>{trimmed() ? '筛选全部结果' : '物品筛选'}</span>
-        <svg class="size-3.5 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M5 12h14" />
-          <path d="m12 5 7 7-7 7" />
-        </svg>
-      </A>
-    </div>
-  )
-}
-
 export default function Home() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -383,15 +112,11 @@ export default function Home() {
   })
 
   return (
-    <div class="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+    <div class="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
       <PageHeader
         title="市场总览"
-        description="快速检索交易物品，回到收藏与常查的行情。"
-      />
-
-      <DashboardQuickSearch
-        marketableItems={marketableItems()}
-        marketableLoading={marketable.loading()}
+        description="回到收藏与常查的行情，或按分类浏览交易板。"
+        class="mb-5 sm:mb-6"
       />
 
       <MarketShortcuts active={true} cache={marketCache} />

@@ -110,7 +110,7 @@ function FavoriteGroupMarket(props: {
   return (
     <div class="flex min-h-0 flex-1 flex-col">
       <Show when={displayed().length} fallback={
-        <div class="rounded-lg border border-dashed px-4 py-5">
+        <div class="rounded-lg border border-dashed px-4 py-4">
           <p class="text-sm font-medium">这个分组还没有物品</p>
           <p class="mt-1 text-xs text-muted-foreground">点击行情列表中的星标即可收藏。</p>
         </div>
@@ -353,7 +353,7 @@ function RecentItemsPanel(props: { compact?: boolean }) {
             </Show>
           </div>
         </ShortcutHeading>
-        <Show when={items().length} fallback={<p class="rounded-lg border border-dashed px-4 py-5 text-sm text-muted-foreground">打开物品详情后，会在这里留下记录。</p>}>
+        <Show when={items().length} fallback={<p class="rounded-lg border border-dashed px-4 py-4 text-sm text-muted-foreground">打开物品详情后，会在这里留下记录。</p>}>
            <ul class="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
             <For each={pageItems()}>{entry => {
               const date = new Date(entry.visitedAt)
@@ -408,7 +408,7 @@ export function MarketShortcuts(props: { active: boolean; cache: HomeMarketListC
     wide.addEventListener('change', update)
     onCleanup(() => wide.removeEventListener('change', update))
   })
-  const cardClass = 'min-w-0 gap-0 px-4 pb-4 pt-3 h-[21rem] lg:h-[25rem]'
+  const cardClass = 'min-w-0 gap-0 px-4 pb-4 pt-3 max-h-[21rem] lg:max-h-[25rem]'
   return (
     <div class="mb-7 space-y-3">
       <Show when={!personalMarketReadable()}>

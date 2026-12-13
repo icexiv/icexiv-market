@@ -1,4 +1,4 @@
-import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js'
+import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, Show } from 'solid-js'
 import { useSearchParams } from '@solidjs/router'
 import { ToggleButton } from '@kobalte/core/toggle-button'
 import {
@@ -175,7 +175,6 @@ export default function ItemsPage() {
   const [ilvlMinDraft, setIlvlMinDraft] = createSignal(initial.filter.ilvlMin ? String(initial.filter.ilvlMin) : '')
   const [ilvlMaxDraft, setIlvlMaxDraft] = createSignal(initial.filter.ilvlMax ? String(initial.filter.ilvlMax) : '')
 
-  const shortcutLabel = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
   let searchInput: HTMLInputElement | undefined
   let searchTimer: number | undefined
   let ilvlTimer: number | undefined
@@ -213,29 +212,6 @@ export default function ItemsPage() {
       setPage(parsed.page)
     })
   }, { defer: true }))
-
-  onMount(() => {
-    const focusSearch = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.altKey ||
-        event.shiftKey ||
-        !(event.ctrlKey || event.metaKey) ||
-        event.key.toLowerCase() !== 'k' ||
-        !searchInput ||
-        searchInput.closest('[inert], [aria-hidden="true"]') ||
-        document.querySelector('[role="dialog"]:not([hidden]), dialog[open]')
-      ) return
-      event.preventDefault()
-      if (event.repeat) return
-      searchInput.focus({ preventScroll: true })
-      searchInput.scrollIntoView({ block: 'nearest' })
-      searchInput.select()
-    }
-    window.addEventListener('keydown', focusSearch)
-    onCleanup(() => window.removeEventListener('keydown', focusSearch))
-  })
 
   const commitState = (nextFilter: MarketCatalogFilter, nextPage = 1) => {
     if (filtersEqual(nextFilter, filter()) && nextPage === page()) return
@@ -494,7 +470,6 @@ export default function ItemsPage() {
               ref={(el) => { searchInput = el }}
               type="text"
               aria-label="搜索物品名称或 ID"
-              aria-keyshortcuts="Control+K Meta+K"
               placeholder="搜索物品名称或 ID..."
               value={queryDraft()}
               onInput={(e) => setSearch(e.currentTarget.value)}
@@ -506,19 +481,9 @@ export default function ItemsPage() {
                 setIsComposing(false)
                 setSearch(e.currentTarget.value)
               }}
-              class="scroll-mt-16 pl-10 pr-16"
+              class="scroll-mt-16 pl-10 pr-9"
             />
-            <Show
-              when={queryDraft()}
-              fallback={
-                <kbd
-                  aria-hidden="true"
-                  class="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded border px-1.5 py-0.5 font-sans text-[10px] text-muted-foreground sm:block"
-                >
-                  {shortcutLabel}
-                </kbd>
-              }
-            >
+            <Show when={queryDraft()}>
               <button
                 type="button"
                 class="absolute right-2 top-1/2 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"

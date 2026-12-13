@@ -19,7 +19,7 @@ const linkClass =
 
 export function SiteFooter() {
   return (
-    <footer class="border-t">
+    <footer class="shrink-0 border-t">
       <div class="mx-auto flex max-w-7xl flex-col items-center gap-1 px-4 py-6 text-xs text-muted-foreground sm:px-6 lg:px-8">
         {ICP_LICENSE && (
           <a href={ICP_URL} target="_blank" rel="noopener noreferrer" class={linkClass}>
