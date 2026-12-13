@@ -17,6 +17,7 @@ import {
   getItemRecipes,
   getMarketGroupForCategory,
   getMarketGroupLabel,
+  getMarketSubCategoryIconUrls,
   getRarityLabel,
   getSortLabel,
   getSubCategoriesForGroup,
@@ -38,12 +39,14 @@ import {
 import { Button } from '../button'
 import { EmptyState } from '../empty-state'
 import { Input } from '../input'
+import { ItemIcon } from '../item-icon'
 import { PageHeader } from '../page-header'
 import { Pagination } from '../pagination'
 import { RefreshButton } from '../refresh-button'
 import { Select, SelectContent, SelectItem, SelectPortal, SelectTrigger, SelectValue } from '../select'
 import { Skeleton } from '../skeleton'
 import { Tabs, TabsList, TabsTrigger } from '../tabs'
+import { Tooltip, TooltipContent, TooltipPortal, TooltipTrigger } from '../tooltip'
 import { useErrorToast } from '../use-error-toast'
 import { createHomeMarketListCache, createMarketListAggregates, MarketItemList } from '../market-list'
 import { ItemFavoriteSplitButton } from '../personal-market/favorite-controls'
@@ -70,13 +73,6 @@ const filterChipVariants = cva(
     },
   },
 )
-
-type SubCategoryOption = {
-  value: string
-  id: number | null
-  name: string
-  count?: number
-}
 
 function rarityChipTone(rarity: MarketRarity): 'neutral' | 'common' | 'uncommon' | 'rare' {
   if (rarity === '1') return 'common'
@@ -325,31 +321,9 @@ export default function ItemsPage() {
 
   const groupCounts = () => catalogCounts()?.groups ?? null
 
-  const subCategoryOptions = createMemo<SubCategoryOption[]>(() => {
+  const activeSubCategories = createMemo(() => {
     const grp = filter().group
-    if (grp === 'all') return []
-    const counts = catalogCounts()
-    const subs = getSubCategoriesForGroup(grp)
-    return [
-      {
-        value: 'all',
-        id: null,
-        name: `全部${getMarketGroupLabel(grp)}`,
-        count: counts?.groups[grp],
-      },
-      ...subs.map((sub) => ({
-        value: String(sub.id),
-        id: sub.id,
-        name: sub.name,
-        count: counts?.subCategories.get(sub.id),
-      })),
-    ]
-  })
-
-  const selectedSubCategoryOption = createMemo(() => {
-    const cat = filter().category
-    const targetVal = cat === null ? 'all' : String(cat)
-    return subCategoryOptions().find((opt) => opt.value === targetVal) ?? subCategoryOptions()[0]
+    return grp === 'all' ? [] : getSubCategoriesForGroup(grp)
   })
 
   const matchedItems = createMemo(() => {
@@ -421,9 +395,9 @@ export default function ItemsPage() {
         class="mb-5 sm:mb-6"
       />
 
-      {/* Row 1: Market category group tabs + linked subcategory dropdown */}
+      {/* Row 1: Market category group tabs + FFXIV market board subcategory icon strip */}
       <Show when={catalogControlsEnabled()}>
-        <div class="mb-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2.5">
+        <div class="mb-3 space-y-2">
           <Tabs
             value={filter().group}
             onChange={(value) => {
@@ -450,55 +424,88 @@ export default function ItemsPage() {
           </Tabs>
 
           <Show when={filter().group !== 'all'}>
-            <Select<SubCategoryOption>
-              options={subCategoryOptions()}
-              optionValue="value"
-              optionTextValue="name"
-              value={selectedSubCategoryOption()}
-              onChange={(opt) => {
-                const nextCat = opt?.id ?? null
-                if (nextCat !== filter().category) updateFilter({ category: nextCat })
-              }}
-              itemComponent={(itemProps) => {
-                const opt = () => itemProps.item.rawValue
-                return (
-                  <SelectItem item={itemProps.item} class="pr-7">
-                    <span class="flex w-full min-w-40 items-center justify-between gap-4">
-                      <span class="truncate">{opt().name}</span>
-                      <Show when={opt().count !== undefined}>
-                        <span class="shrink-0 text-xs text-muted-foreground tabular-nums">
-                          {opt().count!.toLocaleString()}
-                        </span>
-                      </Show>
-                    </span>
-                  </SelectItem>
-                )
-              }}
+            <div
+              role="group"
+              aria-label={`${getMarketGroupLabel(filter().group)}子分类`}
+              class="inline-flex w-fit max-w-full flex-wrap items-center gap-1 rounded-lg border bg-muted/40 p-1 sm:p-1.5 lg:gap-0.5"
             >
-              <SelectTrigger
-                aria-label={`${getMarketGroupLabel(filter().group)}子分类`}
+              <ToggleButton
+                pressed={filter().category === null}
+                onChange={() => {
+                  if (filter().category !== null) updateFilter({ category: null })
+                }}
                 class={cn(
-                  'h-9 w-full justify-between gap-2 sm:w-auto sm:min-w-44',
-                  filter().category !== null && 'border-foreground/25 bg-accent/40',
+                  'inline-flex h-8 shrink-0 cursor-pointer items-center justify-center rounded-md px-2.5 text-xs font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:h-7.5',
+                  filter().category === null
+                    ? 'bg-background text-foreground ring-1 ring-border shadow-2xs'
+                    : 'text-muted-foreground hover:bg-background/70 hover:text-foreground',
                 )}
               >
-                <SelectValue<SubCategoryOption>>
-                  {(state) => {
-                    const selected = state.selectedOption() ?? selectedSubCategoryOption()
-                    const label = selected?.id === null ? '全部' : selected?.name ?? '全部'
-                    return (
-                      <span class="inline-flex min-w-0 items-center gap-1.5">
-                        <span class="shrink-0 text-xs text-muted-foreground">子类</span>
-                        <span class="truncate font-medium text-foreground">{label}</span>
-                      </span>
-                    )
-                  }}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPortal>
-                <SelectContent class="min-w-52" />
-              </SelectPortal>
-            </Select>
+                全部
+              </ToggleButton>
+
+              <For each={activeSubCategories()}>
+                {(sub) => {
+                  const selected = () => filter().category === sub.id
+                  const count = () => {
+                    const counts = catalogCounts()
+                    return counts ? (counts.subCategories.get(sub.id) ?? 0) : undefined
+                  }
+                  const isEmpty = () => count() === 0
+                  const tooltipText = () =>
+                    count() !== undefined
+                      ? `${sub.name} · ${count()!.toLocaleString()} 件`
+                      : sub.name
+
+                  return (
+                    <>
+                      <Show when={filter().group === 'weapon' && sub.id === 19}>
+                        <span
+                          class="mx-0.5 hidden h-5 w-px shrink-0 bg-border sm:inline-block"
+                          aria-hidden="true"
+                        />
+                      </Show>
+                      <Tooltip openDelay={150} closeDelay={0}>
+                        <TooltipTrigger
+                          as={ToggleButton}
+                          pressed={selected()}
+                          onChange={(pressed: boolean) => {
+                            const nextCat = pressed ? sub.id : null
+                            if (nextCat !== filter().category) updateFilter({ category: nextCat })
+                          }}
+                          aria-label={tooltipText()}
+                          class={cn(
+                            'inline-flex h-8 shrink-0 cursor-pointer items-center justify-center rounded-md transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:h-7.5',
+                            selected()
+                              ? 'gap-1.5 bg-background px-2 text-xs font-medium text-foreground ring-1 ring-foreground/25 shadow-xs'
+                              : cn(
+                                  'w-8 hover:bg-background/80 lg:w-7.5',
+                                  isEmpty() ? 'opacity-40 hover:opacity-80' : 'opacity-85 hover:opacity-100',
+                                ),
+                          )}
+                        >
+                          <ItemIcon
+                            urls={getMarketSubCategoryIconUrls(sub.icon)}
+                            class="size-6 shrink-0 rounded-[4px] lg:size-5.5"
+                          />
+                          <Show when={selected()}>
+                            <span class="max-w-36 truncate">{sub.name}</span>
+                            <Show when={count() !== undefined}>
+                              <span class="text-[11px] font-normal text-muted-foreground tabular-nums">
+                                {count()!.toLocaleString()}
+                              </span>
+                            </Show>
+                          </Show>
+                        </TooltipTrigger>
+                        <TooltipPortal>
+                          <TooltipContent>{tooltipText()}</TooltipContent>
+                        </TooltipPortal>
+                      </Tooltip>
+                    </>
+                  )
+                }}
+              </For>
+            </div>
           </Show>
         </div>
       </Show>

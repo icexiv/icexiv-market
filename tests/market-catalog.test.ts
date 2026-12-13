@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, test } from 'bun:test'
 import {
   buildMarketCatalogUrlSearch,
@@ -5,6 +7,7 @@ import {
   DEFAULT_MARKET_CATALOG_FILTER,
   filterMarketCatalogItems,
   getMarketGroupForCategory,
+  getMarketSubCategoryIconUrls,
   getSubCategoriesForGroup,
   groupSupportsItemLevel,
   groupSupportsRarity,
@@ -49,6 +52,19 @@ describe('market-catalog metadata & filtering', () => {
     expect(getMarketGroupForCategory(33)).toBe('armor')
     expect(getMarketGroupForCategory(46)).toBe('item')
     expect(getMarketGroupForCategory(68)).toBe('housing')
+  })
+
+  test('every subcategory maps to a unique official icon bundled in app/public/category-icons', () => {
+    const iconIds = new Set(MARKET_SUBCATEGORIES.map((s) => s.icon))
+    expect(iconIds.size).toBe(MARKET_SUBCATEGORIES.length)
+    for (const sub of MARKET_SUBCATEGORIES) {
+      expect(sub.icon).toBeGreaterThanOrEqual(60100)
+      const iconPath = resolve(import.meta.dir, '../app/public/category-icons', `${sub.icon}.webp`)
+      expect(existsSync(iconPath)).toBe(true)
+      const urls = getMarketSubCategoryIconUrls(sub.icon)
+      expect(urls[0]).toEndWith(`category-icons/${sub.icon}.webp`)
+      expect(urls[1]).toContain(`0${sub.icon}_hr1.png`)
+    }
   })
 
   test('group capability guards match game data rules', () => {

@@ -1,7 +1,6 @@
 import { createEffect, For, Show } from 'solid-js'
 import { A, useNavigate, useSearchParams } from '@solidjs/router'
 import { createQueryResource, fetchMarketableItems } from '@xiv-market/shared'
-import { PageHeader } from '../page-header'
 import { createHomeMarketListCache } from '../market-list'
 import { MarketShortcuts } from '../personal-market/market-shortcuts'
 
@@ -74,18 +73,14 @@ export default function Home() {
   const marketableCount = () => marketable.res()?.data?.length
 
   return (
-    <div class="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
-      <PageHeader
-        title="市场总览"
-        description="回到收藏与常查的行情，或进入各行情板块。"
-        class="mb-5 sm:mb-6"
-      />
+    <div class="mx-auto max-w-7xl px-4 py-5 sm:px-6 sm:py-6 lg:px-8">
+      <h1 class="sr-only">市场概览</h1>
 
       <MarketShortcuts active={true} cache={marketCache} />
 
       <section aria-labelledby="market-entries-heading" class="mt-2">
         <h2 id="market-entries-heading" class="mb-3 text-base font-semibold">
-          市场行情
+          入口
         </h2>
 
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">

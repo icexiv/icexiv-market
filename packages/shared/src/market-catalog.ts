@@ -1,5 +1,6 @@
 import { getItemInfo, type ItemInfo } from './items'
 import { getItemNpcShopPrice, getItemRecipes } from './item-relations'
+import { baseUrl } from './utils'
 
 export type MarketCategoryGroup = 'all' | 'weapon' | 'armor' | 'item' | 'housing'
 export type MarketConcreteGroup = Exclude<MarketCategoryGroup, 'all'>
@@ -15,6 +16,8 @@ export interface MarketSubCategory {
   id: number
   name: string
   group: MarketConcreteGroup
+  /** FFXIV ItemSearchCategory.Icon 官方图标 ID（601xx 系列） */
+  icon: number
 }
 
 export interface MarketRarityOption {
@@ -61,89 +64,104 @@ export const MARKET_CATEGORY_GROUPS: readonly MarketCategoryGroupOption[] = [
  */
 export const MARKET_SUBCATEGORIES: readonly MarketSubCategory[] = [
   // 武器 (Category = 1)
-  { id: 10, name: '剑', group: 'weapon' },
-  { id: 11, name: '斧', group: 'weapon' },
-  { id: 76, name: '双手剑', group: 'weapon' },
-  { id: 86, name: '枪刃', group: 'weapon' },
-  { id: 13, name: '长枪', group: 'weapon' },
-  { id: 88, name: '双手镰刀', group: 'weapon' },
-  { id: 9, name: '格斗武器', group: 'weapon' },
-  { id: 83, name: '武士刀', group: 'weapon' },
-  { id: 73, name: '双剑', group: 'weapon' },
-  { id: 91, name: '蝰蛇对剑', group: 'weapon' },
-  { id: 12, name: '弓', group: 'weapon' },
-  { id: 77, name: '火枪', group: 'weapon' },
-  { id: 87, name: '投掷武器', group: 'weapon' },
-  { id: 14, name: '咒杖', group: 'weapon' },
-  { id: 16, name: '魔导书', group: 'weapon' },
-  { id: 84, name: '刺剑', group: 'weapon' },
-  { id: 92, name: '画笔', group: 'weapon' },
-  { id: 15, name: '幻杖', group: 'weapon' },
-  { id: 85, name: '魔导书（学者专用）', group: 'weapon' },
-  { id: 78, name: '天球仪', group: 'weapon' },
-  { id: 89, name: '贤具', group: 'weapon' },
-  { id: 19, name: '刻木工具', group: 'weapon' },
-  { id: 20, name: '锻铁工具', group: 'weapon' },
-  { id: 21, name: '铸甲工具', group: 'weapon' },
-  { id: 22, name: '雕金工具', group: 'weapon' },
-  { id: 23, name: '制革工具', group: 'weapon' },
-  { id: 24, name: '裁衣工具', group: 'weapon' },
-  { id: 25, name: '炼金工具', group: 'weapon' },
-  { id: 26, name: '烹调工具', group: 'weapon' },
-  { id: 27, name: '采矿工具', group: 'weapon' },
-  { id: 28, name: '园艺工具', group: 'weapon' },
-  { id: 29, name: '捕鱼用具', group: 'weapon' },
-  { id: 30, name: '钓饵', group: 'weapon' },
+  { id: 10, name: '剑', group: 'weapon', icon: 60102 },
+  { id: 11, name: '斧', group: 'weapon', icon: 60103 },
+  { id: 76, name: '双手剑', group: 'weapon', icon: 60170 },
+  { id: 86, name: '枪刃', group: 'weapon', icon: 60181 },
+  { id: 13, name: '长枪', group: 'weapon', icon: 60104 },
+  { id: 88, name: '双手镰刀', group: 'weapon', icon: 60183 },
+  { id: 9, name: '格斗武器', group: 'weapon', icon: 60101 },
+  { id: 83, name: '武士刀', group: 'weapon', icon: 60177 },
+  { id: 73, name: '双剑', group: 'weapon', icon: 60106 },
+  { id: 91, name: '蝰蛇对剑', group: 'weapon', icon: 60187 },
+  { id: 12, name: '弓', group: 'weapon', icon: 60105 },
+  { id: 77, name: '火枪', group: 'weapon', icon: 60172 },
+  { id: 87, name: '投掷武器', group: 'weapon', icon: 60182 },
+  { id: 14, name: '咒杖', group: 'weapon', icon: 60108 },
+  { id: 16, name: '魔导书', group: 'weapon', icon: 60109 },
+  { id: 84, name: '刺剑', group: 'weapon', icon: 60176 },
+  { id: 92, name: '画笔', group: 'weapon', icon: 60188 },
+  { id: 15, name: '幻杖', group: 'weapon', icon: 60107 },
+  { id: 85, name: '魔导书（学者专用）', group: 'weapon', icon: 60178 },
+  { id: 78, name: '天球仪', group: 'weapon', icon: 60171 },
+  { id: 89, name: '贤具', group: 'weapon', icon: 60184 },
+  { id: 19, name: '刻木工具', group: 'weapon', icon: 60112 },
+  { id: 20, name: '锻铁工具', group: 'weapon', icon: 60113 },
+  { id: 21, name: '铸甲工具', group: 'weapon', icon: 60114 },
+  { id: 22, name: '雕金工具', group: 'weapon', icon: 60115 },
+  { id: 23, name: '制革工具', group: 'weapon', icon: 60116 },
+  { id: 24, name: '裁衣工具', group: 'weapon', icon: 60117 },
+  { id: 25, name: '炼金工具', group: 'weapon', icon: 60118 },
+  { id: 26, name: '烹调工具', group: 'weapon', icon: 60119 },
+  { id: 27, name: '采矿工具', group: 'weapon', icon: 60120 },
+  { id: 28, name: '园艺工具', group: 'weapon', icon: 60121 },
+  { id: 29, name: '捕鱼用具', group: 'weapon', icon: 60122 },
+  { id: 30, name: '钓饵', group: 'weapon', icon: 60123 },
 
   // 防具 (Category = 2)
-  { id: 17, name: '盾', group: 'armor' },
-  { id: 31, name: '头部防具', group: 'armor' },
-  { id: 33, name: '身体防具', group: 'armor' },
-  { id: 36, name: '手部防具', group: 'armor' },
-  { id: 35, name: '腿部防具', group: 'armor' },
-  { id: 37, name: '脚部防具', group: 'armor' },
-  { id: 40, name: '耳饰', group: 'armor' },
-  { id: 39, name: '项链', group: 'armor' },
-  { id: 41, name: '手镯', group: 'armor' },
-  { id: 42, name: '戒指', group: 'armor' },
+  { id: 17, name: '盾', group: 'armor', icon: 60110 },
+  { id: 31, name: '头部防具', group: 'armor', icon: 60124 },
+  { id: 33, name: '身体防具', group: 'armor', icon: 60126 },
+  { id: 36, name: '手部防具', group: 'armor', icon: 60129 },
+  { id: 35, name: '腿部防具', group: 'armor', icon: 60128 },
+  { id: 37, name: '脚部防具', group: 'armor', icon: 60130 },
+  { id: 40, name: '耳饰', group: 'armor', icon: 60133 },
+  { id: 39, name: '项链', group: 'armor', icon: 60132 },
+  { id: 41, name: '手镯', group: 'armor', icon: 60134 },
+  { id: 42, name: '戒指', group: 'armor', icon: 60135 },
 
   // 物品 (Category = 3)
-  { id: 43, name: '药品', group: 'item' },
-  { id: 44, name: '食材', group: 'item' },
-  { id: 45, name: '食品', group: 'item' },
-  { id: 46, name: '水产品', group: 'item' },
-  { id: 47, name: '石材', group: 'item' },
-  { id: 48, name: '金属', group: 'item' },
-  { id: 49, name: '木材', group: 'item' },
-  { id: 50, name: '布料', group: 'item' },
-  { id: 51, name: '皮革', group: 'item' },
-  { id: 52, name: '骨材', group: 'item' },
-  { id: 53, name: '炼金原料', group: 'item' },
-  { id: 54, name: '染料', group: 'item' },
-  { id: 55, name: '部件', group: 'item' },
-  { id: 57, name: '魔晶石', group: 'item' },
-  { id: 58, name: '水晶', group: 'item' },
-  { id: 59, name: '触媒', group: 'item' },
-  { id: 60, name: '杂货', group: 'item' },
-  { id: 74, name: '杂货（季节活动）', group: 'item' },
-  { id: 90, name: '杂货（学习/收录类）', group: 'item' },
-  { id: 75, name: '宠物', group: 'item' },
-  { id: 79, name: '飞空艇/潜水艇部件', group: 'item' },
-  { id: 80, name: '管弦乐琴关联物品', group: 'item' },
+  { id: 43, name: '药品', group: 'item', icon: 60136 },
+  { id: 44, name: '食材', group: 'item', icon: 60137 },
+  { id: 45, name: '食品', group: 'item', icon: 60146 },
+  { id: 46, name: '水产品', group: 'item', icon: 60138 },
+  { id: 47, name: '石材', group: 'item', icon: 60139 },
+  { id: 48, name: '金属', group: 'item', icon: 60140 },
+  { id: 49, name: '木材', group: 'item', icon: 60141 },
+  { id: 50, name: '布料', group: 'item', icon: 60142 },
+  { id: 51, name: '皮革', group: 'item', icon: 60143 },
+  { id: 52, name: '骨材', group: 'item', icon: 60144 },
+  { id: 53, name: '炼金原料', group: 'item', icon: 60145 },
+  { id: 54, name: '染料', group: 'item', icon: 60147 },
+  { id: 55, name: '部件', group: 'item', icon: 60148 },
+  { id: 57, name: '魔晶石', group: 'item', icon: 60150 },
+  { id: 58, name: '水晶', group: 'item', icon: 60151 },
+  { id: 59, name: '触媒', group: 'item', icon: 60152 },
+  { id: 60, name: '杂货', group: 'item', icon: 60153 },
+  { id: 74, name: '杂货（季节活动）', group: 'item', icon: 60154 },
+  { id: 90, name: '杂货（学习/收录类）', group: 'item', icon: 60185 },
+  { id: 75, name: '宠物', group: 'item', icon: 60155 },
+  { id: 79, name: '飞空艇/潜水艇部件', group: 'item', icon: 60169 },
+  { id: 80, name: '管弦乐琴关联物品', group: 'item', icon: 60173 },
 
   // 房屋 (Category = 4)
-  { id: 65, name: '室外建材', group: 'housing' },
-  { id: 66, name: '室内建材', group: 'housing' },
-  { id: 67, name: '庭具', group: 'housing' },
-  { id: 56, name: '一般家具', group: 'housing' },
-  { id: 68, name: '椅子睡床', group: 'housing' },
-  { id: 69, name: '桌台', group: 'housing' },
-  { id: 70, name: '桌上', group: 'housing' },
-  { id: 71, name: '壁挂', group: 'housing' },
-  { id: 72, name: '地毯', group: 'housing' },
-  { id: 81, name: '栽培用品', group: 'housing' },
-  { id: 82, name: '绘画作品', group: 'housing' },
+  { id: 65, name: '室外建材', group: 'housing', icon: 60160 },
+  { id: 66, name: '室内建材', group: 'housing', icon: 60161 },
+  { id: 67, name: '庭具', group: 'housing', icon: 60168 },
+  { id: 56, name: '一般家具', group: 'housing', icon: 60164 },
+  { id: 68, name: '椅子睡床', group: 'housing', icon: 60165 },
+  { id: 69, name: '桌台', group: 'housing', icon: 60162 },
+  { id: 70, name: '桌上', group: 'housing', icon: 60163 },
+  { id: 71, name: '壁挂', group: 'housing', icon: 60166 },
+  { id: 72, name: '地毯', group: 'housing', icon: 60167 },
+  { id: 81, name: '栽培用品', group: 'housing', icon: 60174 },
+  { id: 82, name: '绘画作品', group: 'housing', icon: 60175 },
 ]
+
+/**
+ * 市场分类图标 URL 列表：优先使用站点同源打包的 40×40 WebP（兼容国内根路径与国际站子路径），
+ * 失败时退回 XIVAPI 高清 PNG。
+ */
+export function getMarketSubCategoryIconUrls(iconId: number): string[] {
+  if (!iconId) return []
+  const folder = Math.floor(iconId / 1000) * 1000
+  const paddedFolder = String(folder).padStart(6, '0')
+  const paddedFile = String(iconId).padStart(6, '0')
+  return [
+    `${baseUrl()}category-icons/${iconId}.webp`,
+    `https://xivapi.com/i/${paddedFolder}/${paddedFile}_hr1.png`,
+  ]
+}
 
 const SUBCATEGORY_BY_ID = new Map<number, MarketSubCategory>(
   MARKET_SUBCATEGORIES.map((cat) => [cat.id, cat]),
