@@ -83,7 +83,7 @@ function MarketMetric(props: {
         props.card && props.kind === 'velocity' && 'flex-row flex-wrap gap-x-2')}>
         <For each={qualities}>{hq =>
           <Show when={value(hq)}>{amount =>
-            <div class={cn('flex flex-wrap items-center gap-x-1 gap-y-0.5', props.card && props.kind === 'average' && 'justify-end')}>
+            <div class={cn('flex items-center gap-x-1 gap-y-0.5', props.kind === 'listing' ? 'flex-wrap' : 'whitespace-nowrap', props.card && props.kind === 'average' && 'justify-end')}>
               <Show when={props.canHq}><QualityBadge hq={hq} class="px-1 py-px leading-none" /></Show>
               <span class={hq || value(true) === undefined ? 'font-medium' : 'text-muted-foreground'}>{displayValue(amount())}</span>
               <Show when={props.kind === 'listing' && server(hq)}>
