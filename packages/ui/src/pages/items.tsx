@@ -326,6 +326,12 @@ export default function ItemsPage() {
     return grp === 'all' ? [] : getSubCategoriesForGroup(grp)
   })
 
+  const selectedSubCategory = createMemo(() => {
+    const cat = filter().category
+    if (cat === null) return null
+    return activeSubCategories().find((sub) => sub.id === cat) ?? null
+  })
+
   const matchedItems = createMemo(() => {
     if (!settledDraft()) return undefined
     const ids = marketableItems()
@@ -427,84 +433,128 @@ export default function ItemsPage() {
             <div
               role="group"
               aria-label={`${getMarketGroupLabel(filter().group)}子分类`}
-              class="inline-flex w-fit max-w-full flex-wrap items-center gap-1 rounded-lg border bg-muted/40 p-1 sm:p-1.5 lg:gap-0.5"
+              class="inline-flex w-fit max-w-full flex-col rounded-lg border bg-muted/40 p-1.5 sm:p-2"
             >
-              <ToggleButton
-                pressed={filter().category === null}
-                onChange={() => {
-                  if (filter().category !== null) updateFilter({ category: null })
-                }}
-                class={cn(
-                  'inline-flex h-8 shrink-0 cursor-pointer items-center justify-center rounded-md px-2.5 text-xs font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:h-7.5',
-                  filter().category === null
-                    ? 'bg-background text-foreground ring-1 ring-border shadow-2xs'
-                    : 'text-muted-foreground hover:bg-background/70 hover:text-foreground',
-                )}
-              >
-                全部
-              </ToggleButton>
-
-              <For each={activeSubCategories()}>
-                {(sub) => {
-                  const selected = () => filter().category === sub.id
-                  const count = () => {
-                    const counts = catalogCounts()
-                    return counts ? (counts.subCategories.get(sub.id) ?? 0) : undefined
-                  }
-                  const isEmpty = () => count() === 0
-                  const tooltipText = () =>
-                    count() !== undefined
-                      ? `${sub.name} · ${count()!.toLocaleString()} 件`
-                      : sub.name
-
-                  return (
-                    <>
-                      <Show when={filter().group === 'weapon' && sub.id === 19}>
-                        <span
-                          class="mx-0.5 hidden h-5 w-px shrink-0 bg-border sm:inline-block"
-                          aria-hidden="true"
-                        />
-                      </Show>
-                      <Tooltip openDelay={150} closeDelay={0}>
-                        <TooltipTrigger
-                          as={ToggleButton}
-                          pressed={selected()}
-                          onChange={(pressed: boolean) => {
-                            const nextCat = pressed ? sub.id : null
-                            if (nextCat !== filter().category) updateFilter({ category: nextCat })
-                          }}
-                          aria-label={tooltipText()}
-                          class={cn(
-                            'inline-flex h-8 shrink-0 cursor-pointer items-center justify-center rounded-md transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:h-7.5',
-                            selected()
-                              ? 'gap-1.5 bg-background px-2 text-xs font-medium text-foreground ring-1 ring-foreground/25 shadow-xs'
-                              : cn(
-                                  'w-8 hover:bg-background/80 lg:w-7.5',
-                                  isEmpty() ? 'opacity-40 hover:opacity-80' : 'opacity-85 hover:opacity-100',
-                                ),
+              {/* 固定高度状态行：零垂直位移展示当前选中子类名与件数，移动端点击时手指不遮挡 */}
+              <div class="mb-1.5 flex h-5 min-w-0 items-center justify-between gap-3 border-b border-border/50 px-0.5 pb-1">
+                <div class="flex min-w-0 items-center gap-1.5 text-xs">
+                  <Show
+                    when={selectedSubCategory()}
+                    fallback={
+                      <>
+                        <span class="truncate text-muted-foreground">
+                          全部{getMarketGroupLabel(filter().group)}
+                        </span>
+                        <Show when={groupCounts()}>
+                          {(counts) => (
+                            <span class="shrink-0 text-muted-foreground/80 tabular-nums">
+                              · {counts()[filter().group].toLocaleString()} 件
+                            </span>
                           )}
-                        >
-                          <ItemIcon
-                            urls={getMarketSubCategoryIconUrls(sub.icon)}
-                            class="size-6 shrink-0 rounded-[4px] lg:size-5.5"
-                          />
-                          <Show when={selected()}>
-                            <span class="max-w-36 truncate">{sub.name}</span>
-                            <Show when={count() !== undefined}>
-                              <span class="text-[11px] font-normal text-muted-foreground tabular-nums">
-                                {count()!.toLocaleString()}
-                              </span>
-                            </Show>
+                        </Show>
+                      </>
+                    }
+                  >
+                    {(sub) => {
+                      const subCount = () => {
+                        const counts = catalogCounts()
+                        return counts ? (counts.subCategories.get(sub().id) ?? 0) : undefined
+                      }
+                      return (
+                        <>
+                          <span class="truncate font-medium text-foreground">{sub().name}</span>
+                          <Show when={subCount() !== undefined}>
+                            <span class="shrink-0 text-muted-foreground tabular-nums">
+                              · {subCount()!.toLocaleString()} 件
+                            </span>
                           </Show>
-                        </TooltipTrigger>
-                        <TooltipPortal>
-                          <TooltipContent>{tooltipText()}</TooltipContent>
-                        </TooltipPortal>
-                      </Tooltip>
-                    </>
-                  )
-                }}
-              </For>
+                        </>
+                      )
+                    }}
+                  </Show>
+                </div>
+                <Show when={filter().category !== null}>
+                  <button
+                    type="button"
+                    onClick={() => updateFilter({ category: null })}
+                    class="inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 rounded px-1.5 text-xs text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+                    aria-label="重置子分类筛选"
+                  >
+                    <span>重置</span>
+                  </button>
+                </Show>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-1 lg:gap-0.5">
+                <ToggleButton
+                  pressed={filter().category === null}
+                  onChange={() => {
+                    if (filter().category !== null) updateFilter({ category: null })
+                  }}
+                  class={cn(
+                    'inline-flex h-8 shrink-0 cursor-pointer items-center justify-center rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:h-7.5',
+                    filter().category === null
+                      ? 'bg-background text-foreground ring-1 ring-border shadow-2xs'
+                      : 'text-muted-foreground hover:bg-background/70 hover:text-foreground',
+                  )}
+                >
+                  全部
+                </ToggleButton>
+
+                <For each={activeSubCategories()}>
+                  {(sub) => {
+                    const selected = () => filter().category === sub.id
+                    const count = () => {
+                      const counts = catalogCounts()
+                      return counts ? (counts.subCategories.get(sub.id) ?? 0) : undefined
+                    }
+                    const isEmpty = () => count() === 0
+                    const tooltipText = () =>
+                      count() !== undefined
+                        ? `${sub.name} · ${count()!.toLocaleString()} 件`
+                        : sub.name
+
+                    return (
+                      <>
+                        <Show when={filter().group === 'weapon' && sub.id === 19}>
+                          <span
+                            class="mx-0.5 hidden h-5 w-px shrink-0 bg-border sm:inline-block"
+                            aria-hidden="true"
+                          />
+                        </Show>
+                        <Tooltip openDelay={150} closeDelay={0}>
+                          <TooltipTrigger
+                            as={ToggleButton}
+                            pressed={selected()}
+                            onChange={(pressed: boolean) => {
+                              const nextCat = pressed ? sub.id : null
+                              if (nextCat !== filter().category) updateFilter({ category: nextCat })
+                            }}
+                            aria-label={tooltipText()}
+                            class={cn(
+                              'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:size-7.5',
+                              selected()
+                                ? 'bg-background opacity-100 ring-2 ring-primary/80 shadow-xs'
+                                : cn(
+                                    'hover:bg-background/80',
+                                    isEmpty() ? 'opacity-35 hover:opacity-75' : 'opacity-70 hover:opacity-100',
+                                  ),
+                            )}
+                          >
+                            <ItemIcon
+                              urls={getMarketSubCategoryIconUrls(sub.icon)}
+                              class="size-6 shrink-0 rounded-[4px] lg:size-5.5"
+                            />
+                          </TooltipTrigger>
+                          <TooltipPortal>
+                            <TooltipContent>{tooltipText()}</TooltipContent>
+                          </TooltipPortal>
+                        </Tooltip>
+                      </>
+                    )
+                  }}
+                </For>
+              </div>
             </div>
           </Show>
         </div>
