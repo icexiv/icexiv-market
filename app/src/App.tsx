@@ -9,6 +9,7 @@ import { Navbar } from '@xiv-market/ui/navbar'
 import { SiteFooter } from '@xiv-market/ui/site-footer'
 
 const HomePage = lazy(() => import('@xiv-market/ui/pages/home'))
+const ItemsPage = lazy(() => import('@xiv-market/ui/pages/items'))
 const MateriaPage = lazy(() => import('@xiv-market/ui/pages/materia'))
 const ItemDetailPage = lazy(() => import('@xiv-market/ui/pages/item-detail'))
 const SettingsPage = lazy(() => import('@xiv-market/ui/pages/settings'))
@@ -25,7 +26,8 @@ function Layout(props: { children?: any }) {
           githubUrl="https://github.com/AzurIce/xiv-market"
           homeUrl={import.meta.env.VITE_SITE_TARGET === 'cn' ? 'https://icexiv.top/' : 'https://icexiv.github.io/'}
           navItems={[
-            { href: '/', label: '市场', end: true },
+            { href: '/', label: '概览', end: true },
+            { href: '/items', label: '物品' },
             { href: '/materia', label: '魔晶石' },
           ]}
         />
@@ -53,6 +55,7 @@ export default function App() {
     <HashRouter>
       <Route path="/" component={Layout}>
         <Route path="/" component={HomePage} />
+        <Route path="/items" component={ItemsPage} />
         <Route path="/materia" component={MateriaPage} />
         <Route path="/item/:id" component={ItemDetailPage} />
         <Route path="/settings" component={SettingsPage} />

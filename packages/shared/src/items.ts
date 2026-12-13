@@ -12,6 +12,12 @@ export interface ItemInfo {
   name: string
   icon: number
   canBeHq: boolean
+  /** ItemSearchCategory ID（仅可交易物品） */
+  searchCategory?: number
+  /** 物品等级 Level{Item}（仅可交易武器/防具） */
+  itemLevel?: number
+  /** 稀有度：1=普通(白)、2=精良(绿)、3=稀有(蓝)；未提供时视为 1 */
+  rarity?: number
 }
 
 export interface ItemsVersionInfo {
@@ -35,19 +41,20 @@ interface DataManifest {
   }
 }
 
-function readEnvOrigin(key: 'VITE_CDN_ORIGIN' | 'VITE_DB_ORIGIN', fallback: string): string {
+function readEnvOrigin(key: 'VITE_CDN_ORIGIN' | 'VITE_DATA_ORIGIN' | 'VITE_DB_ORIGIN', fallback: string): string {
   const env = (import.meta as { env?: Record<string, string | undefined> }).env
   const raw = env?.[key]?.trim().replace(/\/+$/, '')
   return raw || fallback
 }
 
 export const CDN_ORIGIN = readEnvOrigin('VITE_CDN_ORIGIN', 'https://cdn.icexiv.top')
+export const DATA_ORIGIN = readEnvOrigin('VITE_DATA_ORIGIN', CDN_ORIGIN)
 export const DB_ORIGIN = readEnvOrigin('VITE_DB_ORIGIN', 'https://db.icexiv.top')
-export const ITEMS_MANIFEST_URL = `${CDN_ORIGIN}/data/manifest.json`
-export const ITEMS_PROFILE_URL = `${CDN_ORIGIN}/data/profiles/market.json`
+export const ITEMS_MANIFEST_URL = `${DATA_ORIGIN}/data/manifest.json`
+export const ITEMS_PROFILE_URL = `${DATA_ORIGIN}/data/profiles/market.json`
 
 const ITEMS_SOURCES: readonly DataSource[] = [
-  { id: 'cdn', label: CDN_ORIGIN === 'https://cdn.icexiv.top' ? 'IceXIV CDN' : `Local CDN (${CDN_ORIGIN})`, url: ITEMS_PROFILE_URL },
+  { id: 'cdn', label: DATA_ORIGIN === 'https://cdn.icexiv.top' ? 'IceXIV CDN' : `Staging CDN (${DATA_ORIGIN})`, url: ITEMS_PROFILE_URL },
 ]
 
 type ItemsPayload = Record<
@@ -56,12 +63,16 @@ type ItemsPayload = Record<
     name: string
     icon: number
     canBeHq?: boolean
+    c?: number
+    il?: number
+    ra?: number
     r?: readonly RawMarketProfileRecipe[]
     s?: RawMarketProfileSource
   }
 >
 
 let itemsCache = new Map<number, ItemInfo>()
+let itemsHaveCatalogMeta = false
 let itemsLoaded = false
 let itemCount = 0
 let itemsCommit = ''
@@ -116,24 +127,38 @@ async function fetchItems(expectedSha256?: string) {
       signal,
       { label: `物品数据 · ${source.label}`, sha256: expectedSha256 || undefined },
     )
+    const normalized = normalizeItems(payload)
     return {
-      items: normalizeItems(payload),
+      items: normalized.items,
+      hasCatalogMeta: normalized.hasCatalogMeta,
       relations: decodeMarketProfileRelations(payload),
     }
   })
 }
 
-function normalizeItems(payload: ItemsPayload): Map<number, ItemInfo> {
+function normalizeItems(payload: ItemsPayload): { items: Map<number, ItemInfo>; hasCatalogMeta: boolean } {
   const map = new Map<number, ItemInfo>()
+  let hasCatalogMeta = false
 
   for (const [id, info] of Object.entries(payload)) {
     const itemId = Number(id)
     if (Number.isSafeInteger(itemId) && itemId > 0 && typeof info?.name === 'string' && info.name.trim()) {
-      map.set(itemId, { name: info.name, icon: Number(info.icon ?? 0), canBeHq: info.canBeHq === true })
+      const searchCategory = Number.isSafeInteger(info.c) && (info.c as number) > 0 ? (info.c as number) : undefined
+      const itemLevel = Number.isSafeInteger(info.il) && (info.il as number) > 0 ? (info.il as number) : undefined
+      const rarity = Number.isSafeInteger(info.ra) && (info.ra as number) > 1 ? (info.ra as number) : undefined
+      if (searchCategory !== undefined) hasCatalogMeta = true
+      map.set(itemId, {
+        name: info.name,
+        icon: Number(info.icon ?? 0),
+        canBeHq: info.canBeHq === true,
+        ...(searchCategory !== undefined ? { searchCategory } : {}),
+        ...(itemLevel !== undefined ? { itemLevel } : {}),
+        ...(rarity !== undefined ? { rarity } : {}),
+      })
     }
   }
   if (!map.size) throw new Error('物品数据为空或格式不正确')
-  return map
+  return { items: map, hasCatalogMeta }
 }
 
 export async function loadItems(): Promise<void> {
@@ -150,6 +175,7 @@ export async function loadItems(): Promise<void> {
       const sha256 = typeof marketMeta?.sha256 === 'string' ? marketMeta.sha256 : ''
       const result = await fetchItems(sha256 || undefined)
       itemsCache = result.data.items
+      itemsHaveCatalogMeta = result.data.hasCatalogMeta
       if (result.data.relations.hasData) {
         setItemRelationsMaps(
           result.data.relations.recipesByResult,
@@ -169,6 +195,7 @@ export async function loadItems(): Promise<void> {
       // 失败时不标记 loaded，下次调用 loadItems() 可重试
       console.error('[Items] Failed to load: %s', err instanceof Error ? err.message : err)
       itemsCache = new Map()
+      itemsHaveCatalogMeta = false
       itemCount = 0
       setItemsStatus('error')
     } finally {
@@ -241,4 +268,9 @@ export function getItemIconUrl(itemId: number): string[] {
 export function isItemsLoaded(): boolean {
   trackItems()
   return itemsLoaded
+}
+
+export function hasMarketCatalogMetadata(): boolean {
+  trackItems()
+  return itemsHaveCatalogMeta
 }

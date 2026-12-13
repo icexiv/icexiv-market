@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Show, type Accessor, type JSX } from 'so
 import { A, useNavigate } from '@solidjs/router'
 import {
   cn, createQueryResource, dataCenters, fetchAggregatedData, filterRegionAggregates,
-  getItemIconUrl, getItemInfo, getItemName, matchedData, selectedRegion, worldDirectory, type AggregatedItemData,
+  getItemIconUrl, getItemInfo, getItemName, getMarketSubCategory, matchedData, selectedRegion, worldDirectory, type AggregatedItemData,
 } from '@xiv-market/shared'
 import { Card, CardContent } from './card'
 import { formatGil } from './format'
@@ -97,13 +97,36 @@ function MarketMetric(props: {
   )
 }
 
-function MarketItemLink(props: { itemId: number; href: string; card?: boolean; removed?: boolean }) {
+function RarityDot(props: { rarity?: number }) {
+  return (
+    <Show when={props.rarity === 2 || props.rarity === 3}>
+      <span
+        class={cn(
+          'size-1.5 shrink-0 rounded-full',
+          props.rarity === 2 ? 'bg-[#267a36]' : 'bg-[#255ec2]',
+        )}
+        title={props.rarity === 2 ? '精良' : '稀有'}
+        aria-label={props.rarity === 2 ? '精良品质' : '稀有品质'}
+      />
+    </Show>
+  )
+}
+
+function MarketItemLink(props: { itemId: number; href: string; card?: boolean; inPanel?: boolean; removed?: boolean }) {
+  const info = () => getItemInfo(props.itemId)
+  const subCategory = () => getMarketSubCategory(info()?.searchCategory)
+  const itemLevel = () => info()?.itemLevel
   return (
     <A href={props.href} class="flex min-w-0 flex-1 items-center gap-2 rounded-sm focus-visible:outline-2 focus-visible:outline-ring">
       <ItemIcon urls={getItemIconUrl(props.itemId)} class={cn('shrink-0 rounded', props.card ? 'size-7' : 'size-6')} />
       <span class="flex min-w-0 flex-col">
-        <span class="truncate text-sm leading-tight font-medium" title={getItemName(props.itemId)}>{getItemName(props.itemId)}</span>
-        <span class="text-[10px] text-muted-foreground">
+        <span class="flex min-w-0 items-center gap-1.5">
+          <RarityDot rarity={info()?.rarity} />
+          <span class="truncate text-sm leading-tight font-medium" title={getItemName(props.itemId)}>{getItemName(props.itemId)}</span>
+        </span>
+        <span class="truncate text-[11px] text-muted-foreground tabular-nums">
+          <Show when={!props.inPanel && subCategory()}>{cat => <>{cat().name} · </>}</Show>
+          <Show when={!props.inPanel && itemLevel()}>{ilvl => <>品级 {ilvl()} · </>}</Show>
           #{props.itemId}<Show when={props.removed}> · 已移出</Show>
         </span>
       </span>
@@ -127,7 +150,7 @@ function DesktopRow(props: {
       <TableCell class={props.inPanel ? 'w-[35%]' : 'w-[40%]'}>
         <div class="flex items-center gap-2">
           {props.action()}
-          <MarketItemLink itemId={props.itemId} href={props.href} removed={props.removed} />
+          <MarketItemLink itemId={props.itemId} href={props.href} inPanel={props.inPanel} removed={props.removed} />
         </div>
       </TableCell>
       <TableCell class={cell()}><MarketMetric item={props.data} canHq={canHq()} kind="listing" /></TableCell>
@@ -155,7 +178,7 @@ function MobileCard(props: {
       onClick={props.onOpen} onAuxClick={props.onOpen}>
       <CardContent class="space-y-1.5 px-2 py-0">
         <div class="flex min-w-0 items-center gap-2">
-          <MarketItemLink itemId={props.itemId} href={props.href} card removed={props.removed} />
+          <MarketItemLink itemId={props.itemId} href={props.href} card inPanel={props.inPanel} removed={props.removed} />
           {props.action()}
         </div>
         <div class="grid grid-cols-2 gap-2 text-xs">

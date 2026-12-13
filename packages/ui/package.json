@@ -22,6 +22,10 @@
       "types": "./src/pages/home.tsx",
       "default": "./src/pages/home.tsx"
     },
+    "./pages/items": {
+      "types": "./src/pages/items.tsx",
+      "default": "./src/pages/items.tsx"
+    },
     "./pages/materia": {
       "types": "./src/pages/materia.tsx",
       "default": "./src/pages/materia.tsx"

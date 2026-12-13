@@ -42,6 +42,7 @@ export default defineConfig(({ mode }) => {
     env.VITE_CDN_ORIGIN ||
     (cdnSource === 'local' ? 'http://127.0.0.1:8015' : '')
   ).trim().replace(/\/+$/, '')
+  const dataOrigin = (process.env.VITE_DATA_ORIGIN || env.VITE_DATA_ORIGIN || '').trim().replace(/\/+$/, '')
   const dbOrigin = (process.env.VITE_DB_ORIGIN || env.VITE_DB_ORIGIN || '').trim().replace(/\/+$/, '')
 
   return {
@@ -58,6 +59,7 @@ export default defineConfig(({ mode }) => {
     define: {
       'import.meta.env.VITE_SITE_TARGET': JSON.stringify(siteTarget),
       ...(cdnOrigin ? { 'import.meta.env.VITE_CDN_ORIGIN': JSON.stringify(cdnOrigin) } : {}),
+      ...(dataOrigin ? { 'import.meta.env.VITE_DATA_ORIGIN': JSON.stringify(dataOrigin) } : {}),
       ...(dbOrigin ? { 'import.meta.env.VITE_DB_ORIGIN': JSON.stringify(dbOrigin) } : {}),
       __BUILD_DATE__: JSON.stringify(gitCommit.date ? gitCommit.date.slice(0, 10) : ''),
       __GIT_COMMIT__: JSON.stringify(gitCommit.commit),
