@@ -4,7 +4,7 @@
 # Caddyfile 里 **先 import market-api.caddy，再 import 本文件**：片段嵌套展开要求
 # 被引用的片段已经定义（实测顺序反了会报 "File to import not found: market_api"）。
 #
-# 与正式站的区别只有静态目录与 noindex；行情接口共用 (market_api)，行为完全一致。
+# 灰度站使用独立静态目录和 noindex，不接入访问统计。行情接口共用 (market_api)。
 
 (market_stage) {
 	encode zstd gzip

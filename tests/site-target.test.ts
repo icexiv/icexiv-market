@@ -59,7 +59,7 @@ test('both deployments run in parallel from the shared build', () => {
   assert.ok(workflow.jobs['deploy-server'].steps.some(step =>
     step.run?.includes('/srv/market.icexiv.top/www')))
   assert.ok(workflow.jobs['deploy-server'].steps.some(step =>
-    step.run?.includes("--filter='P /_analytics/***'")))
+    step.run?.includes("--exclude='/_analytics/***'")))
 })
 
 test('domestic and international artifacts are uploaded separately', () => {

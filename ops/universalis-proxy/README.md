@@ -141,7 +141,7 @@ Caddy 侧：正式站与灰度站共用 `(market_api)` 片段（`deploy/market-a
 ops/universalis-proxy/deploy/stage-deploy.sh root@82.156.196.54
 ```
 
-脚本做三件事：`VITE_UNIVERSALIS_BASE=/api/universalis VITE_SITE_TARGET=cn BASE_URL=/ bun run build`、建 `/srv/market-stage.icexiv.top/www`、rsync 产物。Caddy 首次访问时自动申请证书。
+脚本使用 `VITE_UNIVERSALIS_BASE=/api/universalis VITE_SITE_TARGET=cn BASE_URL=/ bun run build --mode staging` 构建，检查产物不含统计脚本后，创建 `/srv/market-stage.icexiv.top/www` 并用 rsync 同步静态文件。Caddy 首次访问时自动申请证书。
 
 > 注意：不要给上游塞 `CF-Connecting-IP`。它是 Cloudflare 的保留头，服务端自己伪造会被 CF 直接 403（已实测）。
 

@@ -1,6 +1,20 @@
 # 国内源站访问统计
 
-服务器为 Debian 13，Caddy 通过 `/etc/caddy/Caddyfile` 提供静态站点。统计使用系统包 `goaccess`，不需要数据库服务或前端埋点。
+## 正式站 Analytics
+
+只有 `VITE_SITE_TARGET=cn` 的 Vite production 构建在 `index.html` 注入一次以下引用。国际站、本地开发、灰度构建和截图入口 `render.html` 均不注入。
+
+```html
+<script defer src="/_analytics/tracker.js" referrerpolicy="no-referrer"></script>
+```
+
+源站在 `market.icexiv.top` 的 SPA 兜底前处理 [采集路径](collector.caddy)。示例假设 Caddy 直接接收浏览器请求，保留 Host 和 Origin，覆盖 X-Real-IP，向回环地址转发 GET `/_analytics/tracker.js` 和 POST `/_analytics/events`。不要在 IP 入口或灰度站引入该片段。脚本由独立 Analytics 服务按域名生成，使用 market 的 hash 路由规则。保持脚本不缓存，允许同源脚本与连接，不固定 SRI，不向前端提供密钥或管理接口。
+
+发布前运行 `bun scripts/check-analytics.ts cn` 检查 `app/dist`，国际和灰度产物分别使用 `global` 和 `staging`。站点发布只同步静态目录，rsync 排除 `/_analytics/`，也不会清理远端的旧副本。切换时由源站维护者移除旧静态脚本和采集规则，独立维护 Caddy、日志和服务配置。沿用已有 market-access 日志，避免重复输出。统计查询由私网 dextop 提供。
+
+## 独立的 GoAccess 日志报表
+
+以下是 Debian 13 上已有的日志报表运维说明。GoAccess 只处理 Caddy 日志，站点发布不安装或更新这些服务。
 
 ## 采集与保留
 

@@ -4,7 +4,7 @@ import { defineConfig, loadEnv, type Plugin } from 'vite'
 import solid from 'vite-plugin-solid'
 import tailwindcss from '@tailwindcss/vite'
 import { resolveSiteTarget, type SiteTarget } from './site-target'
-import { medamaAnalytics } from './analytics'
+import { marketAnalytics } from './analytics'
 import { createEnvProxyAgent } from './proxy-agent'
 
 function getGitInfo() {
@@ -47,7 +47,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     base,
-    plugins: [solid(), tailwindcss(), medamaAnalytics(siteTarget, mode), stripUniversalisPreconnect(siteTarget)],
+    plugins: [solid(), tailwindcss(), marketAnalytics(siteTarget, mode), stripUniversalisPreconnect(siteTarget)],
     build: {
       rolldownOptions: {
         input: {

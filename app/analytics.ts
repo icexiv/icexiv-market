@@ -1,25 +1,16 @@
-import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import type { Plugin } from 'vite'
+import type { SiteTarget } from './site-target'
 
-export const analyticsPath = '_analytics/tracker.js'
-
-export function medamaAnalytics(siteTarget: string, mode: string): Plugin {
-  const enabled = siteTarget === 'cn' && mode === 'production'
+export function marketAnalytics(siteTarget: SiteTarget, mode: string): Plugin {
   return {
-    name: 'market-medama',
+    name: 'market-analytics',
     apply: 'build',
-    generateBundle() {
-      if (enabled) this.emitFile({
-        type: 'asset', fileName: analyticsPath,
-        source: readFileSync(new URL('../ops/medama/tracker.js', import.meta.url), 'utf8'),
-      })
-    },
     transformIndexHtml(_html, context) {
-      if (!enabled || basename(context.filename) !== 'index.html') return
+      if (siteTarget !== 'cn' || mode !== 'production' || basename(context.filename) !== 'index.html') return
       return [{
         tag: 'script',
-        attrs: { defer: true, src: '/' + analyticsPath, referrerpolicy: 'no-referrer' },
+        attrs: { defer: true, src: '/_analytics/tracker.js', referrerpolicy: 'no-referrer' },
         injectTo: 'head',
       }]
     },
