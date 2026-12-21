@@ -24,6 +24,7 @@ import {
 } from '@xiv-market/shared'
 import { Button } from '../button'
 import { Card } from '../card'
+import { CopyButton } from '../copy-button'
 import { formatGil as formatCompactGil } from '../format'
 import { ItemIcon } from '../item-icon'
 import { createMarketListAggregates, type HomeMarketListCache } from '../market-list'
@@ -64,10 +65,9 @@ interface RowSelectionControl {
 /**
  * 紧凑关联物品行：
  * - 桌面端（sm+）配合父级 <ul> 的微列头与 CSS Subgrid 对齐：
- *   [复选框(可选) + ×数量] | [图标 + 名称] | [NQ 价 + 大区] | [HQ 价 + 大区] | [日销]
- * - 传入 selection 时（左列配方素材）：支持左侧复选框开关与直接点击 NQ/HQ 价格格切换计价品质，
- *   复选框与价格按钮均置于 <A> 外部避免嵌套交互元素；
- * - 未传 selection 时（右列合成产物）：整行为纯导航 <A>。
+ *   [复选框(可选) + ×数量] | [图标 + 名称 + 复制按钮] | [NQ 价 + 大区] | [HQ 价 + 大区] | [日销]
+ * - 外层统一用 div，复选框 / 名称 <A> / 复制按钮 / 价格按钮同级分离，避免嵌套交互元素，
+ *   确保点击复制名称不会触发行跳转。
  */
 function CompactRelationRow(props: {
   itemId: number
@@ -289,11 +289,13 @@ function CompactRelationRow(props: {
     </span>
   )
 
+  const itemName = () => getItemName(props.itemId)
+
   const itemIdentity = () => (
     <>
       <ItemIcon urls={getItemIconUrl(props.itemId)} class="size-5 shrink-0 rounded-xs" />
-      <span class="min-w-0 flex-1 truncate text-[13px] font-medium" title={getItemName(props.itemId)}>
-        {getItemName(props.itemId)}
+      <span class="min-w-0 truncate text-[13px] font-medium" title={itemName()}>
+        {itemName()}
         <Show when={props.extraNote}>
           <span class="ml-1 text-[11px] font-normal text-muted-foreground">{props.extraNote}</span>
         </Show>
@@ -331,43 +333,34 @@ function CompactRelationRow(props: {
         : ''
 
   return (
-    <Show
-      when={props.selection}
-      fallback={
-        <A
-          href={props.href}
-          class={
-            'group flex min-w-0 flex-col gap-1 rounded-md px-1.5 py-1.5 text-sm transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:col-span-full sm:grid sm:min-h-7.5 sm:grid-cols-subgrid sm:items-center sm:gap-y-0 sm:py-1 ' +
-            rowToneClass()
-          }
-        >
-          <span class="flex min-w-0 items-center gap-1.5 sm:contents">
-            {qtySlot()}
-            <span class="flex min-w-0 flex-1 items-center gap-1.5">{itemIdentity()}</span>
-          </span>
-          {metricsCells()}
-        </A>
+    <div
+      data-relation-row={props.itemId}
+      class={
+        'group flex min-w-0 flex-col gap-1 rounded-md px-1.5 py-1.5 text-sm transition-[background-color,color,opacity] hover:bg-accent/55 sm:col-span-full sm:grid sm:min-h-7.5 sm:grid-cols-subgrid sm:items-center sm:gap-y-0 sm:py-0.5 ' +
+        rowToneClass()
       }
     >
-      {/* 可勾选/选品质模式：外层用 div，Checkbox / 名称 <A> / 价格 Button 同级分离，避免嵌套交互 */}
-      <div
-        class={
-          'group flex min-w-0 flex-col gap-1 rounded-md px-1.5 py-1.5 text-sm transition-opacity hover:bg-accent/55 sm:col-span-full sm:grid sm:min-h-7.5 sm:grid-cols-subgrid sm:items-center sm:gap-y-0 sm:py-0.5 ' +
-          rowToneClass()
-        }
-      >
-        <span class="flex min-w-0 items-center gap-1.5 sm:contents">
-          {qtySlot()}
+      <span class="flex min-w-0 items-center gap-1.5 sm:contents">
+        {qtySlot()}
+        <span class="flex min-w-0 flex-1 items-center gap-1">
           <A
             href={props.href}
-            class="flex min-w-0 flex-1 items-center gap-1.5 rounded-sm py-0.5 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            class="flex min-w-0 items-center gap-1.5 rounded-sm py-0.5 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {itemIdentity()}
           </A>
+          <CopyButton
+            text={itemName()}
+            resetKey={props.itemId}
+            size="xs"
+            tone="subtle"
+            label="复制名称"
+            ariaLabel={`复制 ${itemName()}`}
+          />
         </span>
-        {metricsCells()}
-      </div>
-    </Show>
+      </span>
+      {metricsCells()}
+    </div>
   )
 }
 
