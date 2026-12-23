@@ -33,16 +33,34 @@ test('report statistics keep qualities separate, the existing percentile rule an
   assert.equal(computeItemStats(null, [], true), null)
 })
 
-test('each report filters region/DC/world with its own directory; missing metadata preserves rows', () => {
+test('each report filters region/DC/world with its own directory; unified CN maps legacy DCs to full region while multi-DC preserves DC filtering', () => {
   const report = normalizeItemReport(makeReport())
   const directory = createWorldDirectory(report.dataCenters, report.worlds)
   assert.equal(directory.filterRows(report.market.listings, '中国').length, 48)
-  assert.equal(directory.filterRows(report.market.listings, '陆行鸟').length, 32)
+  // 国服统一互通模式下，旧大区 scope（陆行鸟/猫小胖）平滑映射回中国全区
+  assert.equal(directory.filterRows(report.market.listings, '陆行鸟').length, 48)
+  assert.equal(directory.filterRows(report.market.listings, '猫小胖').length, 48)
   assert.equal(directory.filterRows(report.market.listings, '宇宙和音').length, 16)
   const other = createWorldDirectory([{ name: '另一个大区', region: '中国', worlds: [1177] }], report.worlds)
   assert.equal(other.dcNameByWorldName('宇宙和音'), '另一个大区')
   assert.equal(directory.dcNameByWorldName('宇宙和音'), '陆行鸟')
   assert.equal(createWorldDirectory([], []).filterRows(report.market.listings, '宇宙和音').length, 48)
+
+  // 国际服多 DC 区域完整保留大区级过滤
+  const jpWorlds = [
+    { id: 90, name: 'Aegis' },
+    { id: 43, name: 'Alexander' },
+  ]
+  const jpDcs = [
+    { name: 'Elemental', region: 'Japan', worlds: [90] },
+    { name: 'Gaia', region: 'Japan', worlds: [43] },
+  ]
+  const jpDir = createWorldDirectory(jpDcs, jpWorlds)
+  const jpRows = [{ worldName: 'Aegis' }, { worldName: 'Alexander' }]
+  assert.equal(jpDir.filterRows(jpRows, 'Japan').length, 2)
+  assert.equal(jpDir.filterRows(jpRows, 'Elemental').length, 1)
+  assert.equal(jpDir.filterRows(jpRows, 'Elemental')[0].worldName, 'Aegis')
+  assert.equal(jpDir.filterRows(jpRows, 'Alexander').length, 1)
 })
 
 test('incompatible injected data fails instead of requesting replacement data', () => {

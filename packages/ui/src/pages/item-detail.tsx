@@ -31,7 +31,19 @@ export default function ItemDetail() {
   const relationsCache = getRelationsMarketCache()
   const itemId = () => params.id ?? ''
   const queryScope = () => typeof searchParams.scope === 'string' ? searchParams.scope.trim() : ''
-  const scope = () => queryScope() || selectedRegion()
+  const normalizedQueryScope = createMemo(() => {
+    const raw = queryScope()
+    if (!raw) return ''
+    return worldDirectory().normalizeScope(raw, selectedRegion())
+  })
+  const scope = () => normalizedQueryScope() || selectedRegion()
+  createEffect(() => {
+    const raw = queryScope()
+    const normalized = normalizedQueryScope()
+    if (raw && normalized && raw !== normalized) {
+      setSearchParams({ scope: normalized }, { replace: true })
+    }
+  })
   createEffect(on(selectedRegion, () => setSearchParams({ scope: undefined }), { defer: true }))
   const changeScope = (value: string) => setSearchParams({ scope: value })
   createEffect(() => { document.title = `XIV Market - ${getItemName(Number(itemId()))}` })
@@ -127,7 +139,7 @@ export default function ItemDetail() {
       relationsSlot={() => (
         <ItemCraftingRelations
           itemId={numericItemId()}
-          scope={queryScope() || undefined}
+          scope={normalizedQueryScope() || undefined}
           quality={effectiveRootQuality()}
           rootMarketPrice={{ nq: nqMarketMinPrice(), hq: hqMarketMinPrice() }}
           recipes={itemRecipes()}

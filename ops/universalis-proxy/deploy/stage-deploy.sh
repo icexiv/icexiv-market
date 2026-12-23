@@ -13,14 +13,15 @@ cd "$ROOT"
 VITE_SITE_TARGET=cn \
 VITE_UNIVERSALIS_BASE=/api/universalis \
 BASE_URL=/ \
-  bun run build
+  bun run build --mode staging
+bun scripts/check-analytics.ts staging
 
 # 站点目录不存在时先建出来（rsync 不会自己递归建父目录）
 ssh "$HOST" "install -d -m 755 '$TARGET'"
 
 rsync -rlt --delete --delay-updates --chmod=D755,F644 \
   -e ssh \
-  --filter='P /_analytics/***' \
+  --exclude='/_analytics/***' \
   app/dist/ "$HOST:$TARGET/"
 
 echo "deployed to $HOST:$TARGET"

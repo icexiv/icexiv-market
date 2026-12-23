@@ -1,0 +1,32 @@
+# 仅供源站参考。假设 Caddy 直接接收浏览器请求。
+(market_analytics_upstream) {
+	reverse_proxy 127.0.0.1:8787 {
+		header_up X-Real-IP {http.request.remote.host}
+		header_up -Cookie
+		header_up -Authorization
+		header_up -Referer
+	}
+}
+
+# 仅在 market.icexiv.top 的 SPA 兜底前 import market_collector。
+(market_collector) {
+	handle /_analytics/* {
+		@tracker {
+			method GET
+			path /_analytics/tracker.js
+		}
+		@events {
+			method POST
+			path /_analytics/events
+		}
+		handle @tracker {
+			import market_analytics_upstream
+		}
+		handle @events {
+			import market_analytics_upstream
+		}
+		handle {
+			respond 404
+		}
+	}
+}

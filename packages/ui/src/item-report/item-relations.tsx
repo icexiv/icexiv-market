@@ -10,7 +10,9 @@ import {
   getItemInfo,
   getItemName,
   getItemRecipes,
+  getLegacyChinaDcLabel,
   isItemsLoaded,
+  selectedRegion,
   worldDirectory,
   type AggregatedItemData,
   type CompactRecipe,
@@ -20,6 +22,7 @@ import {
 } from '@xiv-market/shared'
 import { Button } from '../button'
 import { Card } from '../card'
+import { CopyButton } from '../copy-button'
 import { formatGil as formatCompactGil } from '../format'
 import { ItemIcon } from '../item-icon'
 import { createMarketListAggregates, type HomeMarketListCache } from '../market-list'
@@ -53,7 +56,10 @@ const NON_HQ_HATCH_BG = 'repeating-linear-gradient(-45deg, transparent 0 3px, cu
 
 /**
  * 紧凑关联物品行（「可用于合成」下游产物列表）：
- * 桌面端配合父级 <ul> 的微列头与 CSS Subgrid 对齐：[×数量] | [图标 + 名称] | [NQ 价 + 大区] | [HQ 价 + 大区] | [日销]。
+ * - 桌面端（sm+）配合父级 <ul> 的微列头与 CSS Subgrid 对齐：
+ *   [×数量] | [图标 + 名称 + 复制按钮] | [NQ 价 + 大区/服名] | [HQ 价 + 大区/服名] | [日销]
+ * - 外层统一用 div，名称 <A> 与复制按钮同级分离，避免嵌套交互元素，
+ *   确保点击复制名称不会触发行跳转。
  */
 function CompactRelationRow(props: {
   itemId: number
@@ -61,6 +67,8 @@ function CompactRelationRow(props: {
   qtyLabel: string
   mobileQtyPrefix?: string
   qtyTitle?: string
+  /** 两侧并排（md:grid-cols-2）时在窄 md 断点隐藏服名以保护名称列 */
+  compactSplit?: boolean
   data?: AggregatedItemData
   loading?: boolean
 }) {
@@ -79,15 +87,21 @@ function CompactRelationRow(props: {
       const worldId = q.minListingWorldId
       const dcName = worldId != null ? dir.dcNameById(worldId) : null
       const worldName = worldId != null ? dir.worldName(worldId) : null
+      const region = worldId != null ? dir.regionById(worldId) : null
+      const unified = region ? dir.isUnifiedScopeRegion(region) : dir.isUnifiedScopeRegion(selectedRegion())
+      const legacyLabel = unified && worldName ? getLegacyChinaDcLabel(worldName) : null
+      const locationPart = unified
+        ? (worldName ? (legacyLabel ? `${worldName}（${legacyLabel}）` : worldName) : null)
+        : (dcName && worldName ? `${dcName} · ${worldName}` : worldName || dcName)
       const avg = positiveNum(q.averageSalePrice)
       const vel = positiveNum(q.dailySaleVelocity)
       const parts = [
         `${hq ? 'HQ' : 'NQ'} 最低 ${formatGil(price)} Gil`,
-        dcName && worldName ? `${dcName} · ${worldName}` : worldName || dcName,
+        locationPart,
         avg ? `均价 ${formatGil(avg)} Gil` : null,
         vel ? `销量 ${formatVelocityShort(vel)}` : null,
       ].filter(Boolean)
-      return { hq, price, dcName, title: parts.join(' · ') }
+      return { hq, price, dcName, worldName, unified, title: parts.join(' · ') }
     }
 
     const nq = buildQuality(false)
@@ -111,7 +125,7 @@ function CompactRelationRow(props: {
   })
 
   const QualityCell = (p: {
-    entry: { hq: boolean; price: number; dcName: string | null; title: string } | null | undefined
+    entry: { hq: boolean; price: number; dcName: string | null; worldName: string | null; unified: boolean; title: string } | null | undefined
     hq: boolean
     primary?: boolean
   }) => (
@@ -157,8 +171,26 @@ function CompactRelationRow(props: {
               <span class={`text-right text-xs ${p.primary ? 'font-medium text-foreground' : 'text-foreground/75'}`}>
                 {formatCompactGil(entry().price)}
               </span>
-              <Show when={entry().dcName} fallback={<span class="hidden size-3.5 sm:inline-block" aria-hidden="true" />}>
-                {(dc) => <DcBadge dcName={dc()} class="size-3.5 border-transparent text-[9px] opacity-85" />}
+              <Show
+                when={entry().unified}
+                fallback={
+                  <Show when={entry().dcName} fallback={<span class="hidden size-3.5 sm:inline-block" aria-hidden="true" />}>
+                    {(dc) => <DcBadge dcName={dc()} class="size-3.5 border-transparent text-[9px] opacity-85" />}
+                  </Show>
+                }
+              >
+                <Show when={entry().worldName}>
+                  {(world) => (
+                    <span
+                      class={
+                        'max-w-12 truncate text-[10px] font-normal leading-tight text-muted-foreground/75 ' +
+                        (props.compactSplit ? 'md:hidden lg:inline' : '')
+                      }
+                    >
+                      {world()}
+                    </span>
+                  )}
+                </Show>
               </Show>
             </span>
           )}
@@ -167,10 +199,12 @@ function CompactRelationRow(props: {
     </Show>
   )
 
+  const itemName = () => getItemName(props.itemId)
+
   return (
-    <A
-      href={props.href}
-      class="group flex min-w-0 flex-col gap-1 rounded-md px-1.5 py-1.5 text-sm transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:col-span-full sm:grid sm:min-h-7.5 sm:grid-cols-subgrid sm:items-center sm:gap-y-0 sm:py-1"
+    <div
+      data-relation-row={props.itemId}
+      class="group flex min-w-0 flex-col gap-1 rounded-md px-1.5 py-1.5 text-sm transition-[background-color,color,opacity] hover:bg-accent/55 sm:col-span-full sm:grid sm:min-h-7.5 sm:grid-cols-subgrid sm:items-center sm:gap-y-0 sm:py-0.5"
     >
       <span class="flex min-w-0 items-center gap-1.5 sm:contents">
         <span
@@ -184,11 +218,24 @@ function CompactRelationRow(props: {
             {props.qtyLabel}
           </span>
         </span>
-        <span class="flex min-w-0 flex-1 items-center gap-1.5">
-          <ItemIcon urls={getItemIconUrl(props.itemId)} class="size-5 shrink-0 rounded-xs" />
-          <span class="min-w-0 flex-1 truncate text-[13px] font-medium" title={getItemName(props.itemId)}>
-            {getItemName(props.itemId)}
-          </span>
+        <span class="flex min-w-0 flex-1 items-center gap-1">
+          <A
+            href={props.href}
+            class="flex min-w-0 items-center gap-1.5 rounded-sm py-0.5 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ItemIcon urls={getItemIconUrl(props.itemId)} class="size-5 shrink-0 rounded-xs" />
+            <span class="min-w-0 truncate text-[13px] font-medium" title={itemName()}>
+              {itemName()}
+            </span>
+          </A>
+          <CopyButton
+            text={itemName()}
+            resetKey={props.itemId}
+            size="xs"
+            tone="subtle"
+            label="复制名称"
+            ariaLabel={`复制 ${itemName()}`}
+          />
         </span>
       </span>
       <span class="flex flex-wrap items-center gap-x-3 gap-y-0.5 pl-7.5 text-xs tabular-nums sm:contents">
@@ -210,7 +257,7 @@ function CompactRelationRow(props: {
           </span>
         </Show>
       </span>
-    </A>
+    </div>
   )
 }
 
@@ -406,7 +453,7 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
     return Array.from({ length: diff })
   })
 
-  const LIST_GRID_CLASS = 'space-y-0.5 sm:grid sm:grid-cols-[auto_minmax(0,1fr)_auto_auto_auto] sm:gap-x-3 sm:gap-y-0.5 sm:space-y-0'
+  const LIST_GRID_CLASS = 'space-y-0.5 sm:grid sm:grid-cols-[auto_minmax(0,1fr)_auto_auto_auto] sm:gap-x-2.5 xl:gap-x-3 sm:gap-y-0.5 sm:space-y-0'
 
   return (
     <Show when={hasRecipes() || hasUses()}>
@@ -537,6 +584,7 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
                           qtyLabel={`×${use.quantity}`}
                           mobileQtyPrefix="耗"
                           qtyTitle={`每次合成消耗 ${use.quantity} 个当前物品`}
+                          compactSplit={isCompactDesktop()}
                           data={usesMarket.data()?.get(use.resultItemId)}
                           loading={usesMarket.loading() && usesMarket.data() === undefined}
                         />

@@ -38,6 +38,7 @@ bun run test    # 测试
 - `AGENTS.md`：开发约定、目录结构、数据链路与实现细节
 - `DESIGN.md`：前端设计规范
 - `ops/`：部署与统计相关运维脚本
+- [国内站访问统计](ops/analytics/README.md) 说明正式站的同源 Analytics 接入与发布检查。
 
 ## License
 

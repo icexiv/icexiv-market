@@ -42,6 +42,9 @@ jobs:
           # GitHub Pages 项目页地址是 /<仓库名>/，不能使用根路径。
           BASE_URL: /icexiv-market/
 
+      - name: Check international analytics output
+        run: bun scripts/check-analytics.ts global
+
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
@@ -55,6 +58,9 @@ jobs:
           # 国内站走源站自己的 Rust 缓存反代（market.icexiv.top/api/universalis/*）。
           # 国际站在 GitHub Pages 上没有这个后端，保持直连 universalis.app。
           VITE_UNIVERSALIS_BASE: /api/universalis
+
+      - name: Check domestic analytics output
+        run: bun scripts/check-analytics.ts cn
 
       - name: Upload server artifact
         uses: actions/upload-artifact@v4
@@ -94,7 +100,7 @@ jobs:
       - name: Deploy to market.icexiv.top
         run: |
           rsync -rlt --delete --delay-updates --chmod=D755,F644 \
-            --filter='P /_analytics/***' \
+            --exclude='/_analytics/***' \
             -e "ssh -i ~/.ssh/id_ed25519" \
             dist/ deploy@82.156.196.54:/srv/market.icexiv.top/www/
 

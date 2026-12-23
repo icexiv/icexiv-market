@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import {
   buildItemRelationsIndex,
   computeRecipeCost,
@@ -187,5 +188,28 @@ describe('item-relations', () => {
         { currencyKey: 'item:25', currencyItemId: 25, cost: 100 },
       ],
     })
+  })
+
+  test('relation rows place CopyButton outside link navigation and share CopyButton with report header', () => {
+    const relationsSrc = readFileSync(
+      new URL('../packages/ui/src/item-report/item-relations.tsx', import.meta.url),
+      'utf-8',
+    )
+    const viewSrc = readFileSync(
+      new URL('../packages/ui/src/item-report/view.tsx', import.meta.url),
+      'utf-8',
+    )
+
+    expect(viewSrc).toContain("import { CopyButton } from '../copy-button'")
+    expect(relationsSrc).toContain("import { CopyButton } from '../copy-button'")
+    expect(relationsSrc).toContain('<CopyButton')
+
+    // CopyButton must sit as a sibling after </A>, never nested inside <A>...</A>
+    const linkMatches = [...relationsSrc.matchAll(/<A\b[\s\S]*?<\/A>/g)]
+    expect(linkMatches.length).toBeGreaterThan(0)
+    for (const match of linkMatches) {
+      expect(match[0]).not.toContain('<CopyButton')
+    }
+    expect(relationsSrc).toMatch(/<\/A>\s*<CopyButton\b/)
   })
 })

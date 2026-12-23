@@ -8,6 +8,7 @@ import { Table, TableBody, TableRow, TableHead, TableCell, TableHeader } from '.
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '../tabs'
 import { EmptyState } from '../empty-state'
 import { ItemIcon } from '../item-icon'
+import { CopyButton } from '../copy-button'
 import { RefreshButton } from '../refresh-button'
 import { WorldBadge } from '../world-badge'
 import { Tooltip, TooltipPortal, TooltipTrigger, TooltipContent } from '../tooltip'
@@ -158,25 +159,10 @@ export interface ItemReportViewProps {
 export function ItemReportView(props: ItemReportViewProps) {
   const directory = () => props.directory
   const itemId = () => String(props.itemId)
-  const scope = () => props.scope
+  const scope = () => props.directory.normalizeScope(props.scope)
   const hasItemActions = () => Boolean(props.itemActions)
   const [activeTab, setActiveTab] = createSignal('listings')
   const [historyChartTab, setHistoryChartTab] = createSignal('line')
-  const [copyFeedback, setCopyFeedback] = createSignal('')
-  const [copyTooltipOpen, setCopyTooltipOpen] = createSignal(false)
-  const copied = () => copyFeedback() === '已复制'
-  let copyFeedbackTimer: ReturnType<typeof setTimeout> | undefined
-  let copyRequest = 0
-  createEffect(() => {
-    props.itemId
-    props.item.name
-    setCopyFeedback('')
-    setCopyTooltipOpen(false)
-    onCleanup(() => {
-      copyRequest++
-      clearTimeout(copyFeedbackTimer)
-    })
-  })
   const [isScrolled, setIsScrolled] = createSignal(false)
 
   // 图例开关：控制图上要画哪些系列（min / listing / sale / median），统计卡与图表共用
@@ -370,24 +356,6 @@ export function ItemReportView(props: ItemReportViewProps) {
     </Show>
   )
 
-  const handleCopyName = async () => {
-    const request = ++copyRequest
-    clearTimeout(copyFeedbackTimer)
-    setCopyFeedback('')
-    try {
-      await navigator.clipboard.writeText(props.item.name)
-      if (request !== copyRequest) return
-      setCopyFeedback('已复制')
-    } catch {
-      if (request !== copyRequest) return
-      setCopyFeedback('复制失败，请重试')
-    }
-    copyFeedbackTimer = setTimeout(() => {
-      setCopyFeedback('')
-      setCopyTooltipOpen(false)
-    }, 2000)
-  }
-
   const itemTitle = () => (
     <h1 class={`min-w-0 truncate font-semibold tracking-tight transition-[font-size] duration-300 ${isScrolled()
       ? 'text-base'
@@ -398,24 +366,11 @@ export function ItemReportView(props: ItemReportViewProps) {
   )
 
   const copyName = () => (
-    <>
-      <Tooltip open={Boolean(copyFeedback()) || copyTooltipOpen()} onOpenChange={setCopyTooltipOpen}>
-        <TooltipTrigger type="button" onClick={handleCopyName} aria-label={copyFeedback() || '复制名称'}
-          class={`flex shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/80 hover:text-accent-foreground ${isScrolled() ? 'size-6' : 'size-7'}`}>
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round" stroke-linejoin="round" class={isScrolled() ? 'size-3.5' : 'size-4'} aria-hidden="true">
-            <Show when={copied()} fallback={<>
-              <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
-              <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-            </>}>
-              <path d="m5 12 4 4L19 6" />
-            </Show>
-          </svg>
-        </TooltipTrigger>
-        <TooltipPortal><TooltipContent>{copyFeedback() || '复制名称'}</TooltipContent></TooltipPortal>
-      </Tooltip>
-      <span role="status" class="sr-only">{copyFeedback()}</span>
-    </>
+    <CopyButton
+      text={props.item.name}
+      resetKey={props.itemId}
+      size={isScrolled() ? 'sm' : 'md'}
+    />
   )
 
   const scopeAction = () => props.actions
