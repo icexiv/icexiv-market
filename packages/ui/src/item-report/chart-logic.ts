@@ -12,27 +12,26 @@ export interface ChartSeriesColor {
   listingStrokeOpacity: number
 }
 
-/**
- * 统一互通区（国服全 28 服 / 单 DC 区域）使用的克制单色语义色：
- * 取自 DESIGN.md `chart-3` (#104e64)，与琥珀色成交区 (#f59e0b) 及玫瑰红商店参考线 (#e11d48) 清晰区分。
- */
-export const UNIFIED_CHART_COLOR: ChartSeriesColor = {
-  solid: '#104e64',
-  bg: '#104e6480',
-  point: '#104e6480',
-  minOpacity: 0.28,
-  listingFillOpacity: 0.16,
-  listingStrokeOpacity: 0.42,
+function createSeriesColor(hex: string): ChartSeriesColor {
+  return {
+    solid: hex,
+    bg: `${hex}80`,
+    point: `${hex}80`,
+    minOpacity: 0.5,
+    listingFillOpacity: 0.15,
+    listingStrokeOpacity: 0.3,
+  }
 }
 
-const FALLBACK_DC_COLOR: ChartSeriesColor = {
-  solid: '#9ca3af',
-  bg: '#9ca3af80',
-  point: '#9ca3af80',
-  minOpacity: 0.5,
-  listingFillOpacity: 0.15,
-  listingStrokeOpacity: 0.3,
-}
+const UNIFIED_BLUE_HEX = getDcColorHex('陆行鸟') ?? '#60a5fa'
+
+/**
+ * 统一互通区（国服全 28 服 / 单 DC 区域）沿用清晰的陆行鸟蓝（#60a5fa / blue-400），
+ * 兼顾亮/暗色模式辨识度，并与琥珀色成交区 (#f59e0b) 及玫瑰红商店参考线 (#e11d48) 清晰区分。
+ */
+export const UNIFIED_CHART_COLOR: ChartSeriesColor = createSeriesColor(UNIFIED_BLUE_HEX)
+
+const FALLBACK_DC_COLOR: ChartSeriesColor = createSeriesColor('#9ca3af')
 
 const PALETTE_COLORS: readonly ChartSeriesColor[] = [
   '#38bdf8',
@@ -43,14 +42,7 @@ const PALETTE_COLORS: readonly ChartSeriesColor[] = [
   '#f472b6',
   '#2dd4bf',
   '#94a3b8',
-].map((hex) => ({
-  solid: hex,
-  bg: `${hex}80`,
-  point: `${hex}80`,
-  minOpacity: 0.5,
-  listingFillOpacity: 0.15,
-  listingStrokeOpacity: 0.3,
-}))
+].map(createSeriesColor)
 
 export interface ChartScopeResolution {
   effectiveScope: string
@@ -146,16 +138,7 @@ export function getChartGroupOrder(
 function getMultiDcColor(directory: WorldDirectory, region: string | null, dcName: string | null | undefined): ChartSeriesColor {
   if (!dcName) return FALLBACK_DC_COLOR
   const hex = getDcColorHex(dcName)
-  if (hex) {
-    return {
-      solid: hex,
-      bg: `${hex}80`,
-      point: `${hex}80`,
-      minOpacity: 0.5,
-      listingFillOpacity: 0.15,
-      listingStrokeOpacity: 0.3,
-    }
-  }
+  if (hex) return createSeriesColor(hex)
   if (region) {
     const regionDcs = directory.dataCenters.filter((dc) => dc.region === region).map((dc) => dc.name)
     const idx = regionDcs.indexOf(dcName)

@@ -848,7 +848,7 @@ export function ServerListingBarChart(props: {
                       />
                     </Show>
                     <Show when={listingPath() && !props.hidden?.has('listing')}>
-                      {/* 挂单波形：统一互通区使用克制单色，多 DC 国际服按大区着色；成交仍是琥珀色 */}
+                      {/* 挂单波形：统一互通区沿用陆行鸟蓝，多 DC 国际服按大区着色；成交仍是琥珀色 */}
                       <path
                         d={listingPath()}
                         fill={color.solid}

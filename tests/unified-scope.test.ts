@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { getDcColorHex } from '../packages/shared/src/region'
 import {
   createWorldDirectory,
   isUnifiedScopeRegion,
@@ -171,7 +172,18 @@ describe('ScopeSelect model', () => {
 })
 
 describe('chart-logic adaptive behavior', () => {
-  test('unified China defaults to ascending min price, uses restrained unified color, and hides DC legend', () => {
+  test('unified China defaults to ascending min price, uses Chocobo blue unified color, and hides DC legend', () => {
+    const chocoboBlue = getDcColorHex('陆行鸟')
+    expect(chocoboBlue).toBe('#60a5fa')
+    expect(UNIFIED_CHART_COLOR).toEqual({
+      solid: '#60a5fa',
+      bg: '#60a5fa80',
+      point: '#60a5fa80',
+      minOpacity: 0.5,
+      listingFillOpacity: 0.15,
+      listingStrokeOpacity: 0.3,
+    })
+
     for (const dcs of [MERGED_CN_DCS, UNMERGED_CN_DCS]) {
       const dir = createWorldDirectory(dcs, ALL_WORLDS)
       const resolved = resolveChartScope(dir, '猫小胖')
