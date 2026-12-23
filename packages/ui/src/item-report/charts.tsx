@@ -1,5 +1,5 @@
-import { createMemo, createSignal, createEffect, Show, For, onCleanup } from 'solid-js'
-import { getDcColorHex, type WorldDirectory } from '@xiv-market/shared'
+import { createMemo, createSignal, createEffect, on, Show, For, onCleanup } from 'solid-js'
+import type { WorldDirectory } from '@xiv-market/shared'
 import { Card, CardContent, CardHeader } from '../card'
 import { Button } from '../button'
 import { Root as ButtonPrimitive } from '@kobalte/core/button'
@@ -9,6 +9,17 @@ import { RefreshButton } from '../refresh-button'
 import { Tooltip, TooltipPortal, TooltipTrigger, TooltipContent } from '../tooltip'
 import { formatGil, formatAxisGil, formatDailySales, formatTime } from './format'
 import { PROFILE_HEIGHT, PROFILE_CENTER, PROFILE_BINS, PROFILE_ROW_MIN_HALF, PROFILE_ROW_MAX_HALF, rangeBins, profilePath } from './profile'
+import {
+  buildScatterDatasets,
+  getChartGroupColor,
+  getChartGroupName,
+  getChartGroupOrder,
+  getDefaultListingSortMode,
+  getNextListingSortMode,
+  resolveChartScope,
+  sortServerListingRows,
+  type ListingSortMode,
+} from './chart-logic'
 
 type ChartConstructor = typeof import('chart.js/auto').default
 
@@ -27,83 +38,6 @@ async function loadChart(): Promise<ChartConstructor> {
 }
 
 function createChartHelpers(directory: () => WorldDirectory) {
-  const CHINA_DC_NAMES = ['陆行鸟', '莫古力', '猫小胖', '豆豆柴'] as const
-
-  const FALLBACK_DC_COLOR = { solid: '#9ca3af', bg: '#9ca3af80', point: '#9ca3af80' }
-  const SERVER_COLORS = [
-    { solid: '#38bdf8', bg: '#38bdf880', point: '#38bdf880' },
-    { solid: '#fb7185', bg: '#fb718580', point: '#fb718580' },
-    { solid: '#4ade80', bg: '#4ade8080', point: '#4ade8080' },
-    { solid: '#fbbf24', bg: '#fbbf2480', point: '#fbbf2480' },
-    { solid: '#a78bfa', bg: '#a78bfa80', point: '#a78bfa80' },
-    { solid: '#f472b6', bg: '#f472b680', point: '#f472b680' },
-    { solid: '#2dd4bf', bg: '#2dd4bf80', point: '#2dd4bf80' },
-    { solid: '#94a3b8', bg: '#94a3b880', point: '#94a3b880' },
-  ]
-
-  function getDcColor(dc: string | null | undefined) {
-    const hex = dc ? getDcColorHex(dc) : null
-    if (hex) return { solid: hex, bg: `${hex}80`, point: `${hex}80` }
-    return FALLBACK_DC_COLOR
-  }
-
-  type ScopeKind = 'region' | 'dc' | 'world'
-
-  function getScopeKind(scope: string): ScopeKind {
-    if (directory().dataCenters.some((dc) => dc.region === scope)) return 'region'
-    if (directory().dataCenters.some((dc) => dc.name === scope)) return 'dc'
-    return 'world'
-  }
-
-  function getWorldNamesInDc(dcName: string): string[] {
-    const dc = directory().dataCenters.find((d) => d.name === dcName)
-    if (!dc) return []
-    return dc.worlds
-      .map((worldId) => directory().worldName(worldId))
-      .filter((name): name is string => Boolean(name))
-  }
-
-  function getChartGroupName(scope: string, worldName: string | undefined): string {
-    const kind = getScopeKind(scope)
-    if (kind === 'region') return directory().dcNameByWorldName(worldName || '') || '未知'
-    if (kind === 'dc') return worldName || '未知服务器'
-    return worldName || scope
-  }
-
-  function getChartGroupOrder(scope: string, presentGroups: string[]): string[] {
-    const present = new Set(presentGroups)
-    const kind = getScopeKind(scope)
-
-    if (kind === 'region') {
-      const regionDcs = directory().dataCenters.filter((dc) => dc.region === scope).map((dc) => dc.name)
-      const ordered: string[] = CHINA_DC_NAMES.filter((name) => regionDcs.includes(name) && present.has(name))
-      for (const dc of regionDcs) {
-        if (!ordered.includes(dc) && present.has(dc)) ordered.push(dc)
-      }
-      return ordered
-    }
-
-    if (kind === 'dc') {
-      const ordered = getWorldNamesInDc(scope).filter((name) => present.has(name))
-      for (const group of presentGroups) {
-        if (!ordered.includes(group)) ordered.push(group)
-      }
-      return ordered
-    }
-
-    return presentGroups.slice(0, 1)
-  }
-
-  function getChartGroupColor(scope: string, groupName: string) {
-    const kind = getScopeKind(scope)
-    if (kind === 'region') return getDcColor(groupName)
-    if (kind === 'dc') {
-      const index = getWorldNamesInDc(scope).indexOf(groupName)
-      return SERVER_COLORS[index >= 0 ? index % SERVER_COLORS.length : 0]
-    }
-    return getDcColor(directory().dcNameByWorldName(groupName))
-  }
-
   function filterOutliers(values: number[]): number[] {
     if (values.length < 4) return values
     const sorted = [...values].sort((a, b) => a - b)
@@ -161,8 +95,7 @@ function createChartHelpers(directory: () => WorldDirectory) {
     }
   }
 
-
-  return { getScopeKind, getChartGroupName, getChartGroupOrder, getChartGroupColor, computeStats, filterOutliers, getDcNameByWorldName: (name: string) => directory().dcNameByWorldName(name) }
+  return { computeStats, filterOutliers }
 }
 
 export function ListingTableSkeleton() {
@@ -315,17 +248,25 @@ export function ServerListingBarChart(props: {
   /** 当前展示 HQ 但商店仅售 NQ 时标记为 NQ 参考线 */
   npcPriceIsNqRef?: boolean
 }) {
-  const { getChartGroupName, getChartGroupOrder, getChartGroupColor, computeStats, getDcNameByWorldName } = createChartHelpers(() => props.directory)
+  const { computeStats } = createChartHelpers(() => props.directory)
   const [hideOutliers, setHideOutliers] = createSignal(true)
-  // 排序：升序 → 降序 → 取消。成交中位缺失的行始终排最后。
-  const [sortMode, setSortMode] = createSignal<null | { key: 'min' | 'sale'; dir: 'asc' | 'desc' }>(null)
+  const scopeResolution = createMemo(() => resolveChartScope(props.directory, props.scope))
+  const isUnified = () => scopeResolution().unified
+  // 统一互通区默认按最低价升序；多 DC 区域默认按大区分组，点击表头可在升序/降序/默认间切换。
+  const [customSortMode, setCustomSortMode] = createSignal<ListingSortMode | undefined>(undefined)
+  createEffect(on(isUnified, () => {
+    setCustomSortMode(undefined)
+    setHiddenGroups(new Set<string>())
+  }, { defer: true }))
+  createEffect(on(() => props.scope, () => setHiddenGroups(new Set<string>()), { defer: true }))
+  const sortMode = createMemo<ListingSortMode>(() => {
+    const custom = customSortMode()
+    return custom !== undefined ? custom : getDefaultListingSortMode(isUnified())
+  })
   const toggleSort = (key: 'min' | 'sale') => {
-    const current = sortMode()
-    if (!current || current.key !== key) setSortMode({ key, dir: 'asc' })
-    else if (current.dir === 'asc') setSortMode({ key, dir: 'desc' })
-    else setSortMode(null)
+    setCustomSortMode(getNextListingSortMode(sortMode(), key, isUnified()))
   }
-  // 点图例隐藏/显示某个分组（大区）；只影响画哪些行，坐标轴仍按全部服务器算
+  // 点图例隐藏/显示某个分组（多 DC 区域下的大区或大区下的服务器）；统一互通区无分组图例
   const [hiddenGroups, setHiddenGroups] = createSignal<ReadonlySet<string>>(new Set())
   const toggleGroup = (group: string) => {
     setHiddenGroups((prev) => {
@@ -410,18 +351,7 @@ export function ServerListingBarChart(props: {
       byServer[name].push(l)
     }
 
-    const servers = Object.keys(byServer).sort((a, b) => {
-      const groupA = getChartGroupName(props.scope, a)
-      const groupB = getChartGroupName(props.scope, b)
-      const groupOrder = getChartGroupOrder(props.scope, [groupA, groupB])
-      const orderA = groupOrder.indexOf(groupA)
-      const orderB = groupOrder.indexOf(groupB)
-      if (orderA !== orderB) return orderA - orderB
-      const dcA = getDcNameByWorldName(a) || '未知'
-      const dcB = getDcNameByWorldName(b) || '未知'
-      if (dcA !== dcB) return dcA.localeCompare(dcB)
-      return byServer[b].length - byServer[a].length
-    })
+    const servers = Object.keys(byServer)
 
     const salesByServer = computeSalesVelocityByServer(props.history)
     const salePointsByServer = new Map<string, { price: number; quantity: number }[]>()
@@ -451,7 +381,7 @@ export function ServerListingBarChart(props: {
         .filter((point) => Number.isFinite(point.price) && point.price > 0 && point.price <= cutoff)
     }
 
-    const data = servers.map((server) => {
+    const unsorted = servers.map((server) => {
       const sales = salesByServer.get(server) ?? { dailySales: 0, previousDailySales: 0, trend: 'flat' as SalesTrend }
       const salePoints = salePointsByServer.get(server) ?? []
       const salePrices = salePoints.map((point) => point.price).sort((a, b) => a - b)
@@ -469,20 +399,7 @@ export function ServerListingBarChart(props: {
         saleP75: saleQuantile(0.75),
       }
     })
-    const sort = sortMode()
-    if (sort) {
-      const direction = sort.dir === 'asc' ? 1 : -1
-      data.sort((a, b) => {
-        const aValue = sort.key === 'min' ? a.min : a.saleP50
-        const bValue = sort.key === 'min' ? b.min : b.saleP50
-        // 没有成交的服务器不参与成交中位排序，永远沉底
-        const aMissing = !(aValue > 0)
-        const bMissing = !(bValue > 0)
-        if (aMissing !== bMissing) return aMissing ? 1 : -1
-        if (aMissing) return a.server.localeCompare(b.server)
-        return (aValue - bValue) * direction
-      })
-    }
+    const data = sortServerListingRows(unsorted, props.directory, props.scope, sortMode())
 
     const maxPrice = data.length > 0 ? Math.max(...data.map((d) => d.max)) : 0
 
@@ -508,9 +425,12 @@ export function ServerListingBarChart(props: {
   })
 
   const visibleRows = createMemo(() => {
-    const hidden = hiddenGroups()
     const rows = serverData().data
-    return hidden.size ? rows.filter((row) => !hidden.has(getChartGroupName(props.scope, row.server))) : rows
+    if (isUnified()) return rows
+    const hidden = hiddenGroups()
+    return hidden.size
+      ? rows.filter((row) => !hidden.has(getChartGroupName(props.directory, props.scope, row.server)))
+      : rows
   })
 
   const valuePct = (value: number) => {
@@ -614,20 +534,29 @@ export function ServerListingBarChart(props: {
   })
 
   const legendGroups = createMemo(() => {
-    const groups = Array.from(new Set(serverData().data.map((item) => getChartGroupName(props.scope, item.server))))
-    return getChartGroupOrder(props.scope, groups)
+    if (isUnified()) return []
+    const groups = Array.from(new Set(serverData().data.map((item) => getChartGroupName(props.directory, props.scope, item.server))))
+    return getChartGroupOrder(props.directory, props.scope, groups)
   })
 
-  // 表头排序：点击切 升序 → 降序 → 取消，和 shadcn DataTable 的表头排序一致
-  const SortHeader = (props: { sortKey: 'min' | 'sale'; label: string }) => {
-    const dir = () => (sortMode()?.key === props.sortKey ? sortMode()!.dir : null)
+  // 表头排序：点击切 升序 → 降序 → 默认
+  const SortHeader = (headerProps: { sortKey: 'min' | 'sale'; label: string }) => {
+    const dir = () => (sortMode()?.key === headerProps.sortKey ? sortMode()!.dir : null)
+    const nextTitle = () => {
+      if (dir() === 'asc') return '降序排列'
+      if (dir() === 'desc') {
+        if (isUnified()) return headerProps.sortKey === 'min' ? '升序排列' : '恢复按最低价升序'
+        return '取消排序'
+      }
+      return '升序排列'
+    }
     return (
       // 外层的 padding 与数据单元格一致，保证表头文字和数字右边缘对齐
       <span class="block rounded px-0.5 py-0.5 text-right">
       <ButtonPrimitive
         type="button"
-        onClick={() => toggleSort(props.sortKey)}
-        title={dir() === 'asc' ? '降序排列' : dir() === 'desc' ? '取消排序' : '升序排列'}
+        onClick={() => toggleSort(headerProps.sortKey)}
+        title={nextTitle()}
         class="group inline-flex items-center gap-1 whitespace-nowrap tabular-nums text-muted-foreground transition-colors hover:text-foreground"
       >
         <Show
@@ -643,7 +572,7 @@ export function ServerListingBarChart(props: {
             <path d={dir() === 'asc' ? 'M12 19V5M5 12l7-7 7 7' : 'M12 5v14M5 12l7 7 7-7'} />
           </svg>
         </Show>
-        {props.label}
+        {headerProps.label}
       </ButtonPrimitive>
       </span>
     )
@@ -738,7 +667,7 @@ export function ServerListingBarChart(props: {
           <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground" aria-label="分组颜色图例">
             <For each={legendGroups()}>
               {(group) => {
-                const color = getChartGroupColor(props.scope, group)
+                const color = getChartGroupColor(props.directory, props.scope, group)
                 const hidden = () => hiddenGroups().has(group)
                 return (
                   <ButtonPrimitive
@@ -766,7 +695,7 @@ export function ServerListingBarChart(props: {
             </For>
           </div>
         </Show>
-        <div class="flex flex-wrap items-center gap-3">
+        <div class="flex flex-wrap items-center gap-3 sm:ml-auto">
         <label class="inline-flex items-center gap-2 cursor-pointer select-none">
           <span class="inline-flex items-center gap-1 text-xs text-muted-foreground">
             忽略异常高价
@@ -859,7 +788,11 @@ export function ServerListingBarChart(props: {
             const p25Pct = valuePct(item.p25)
             const p75Pct = valuePct(item.p75)
             const saleMedianPct = item.saleP50 > 0 ? valuePct(item.saleP50) : null
-            const color = getChartGroupColor(props.scope, getChartGroupName(props.scope, item.server))
+            const color = getChartGroupColor(
+              props.directory,
+              props.scope,
+              getChartGroupName(props.directory, props.scope, item.server),
+            )
             const saleLo = item.saleP25 > 0 ? valuePct(item.saleP25) : 0
             const saleHi = item.saleP75 > 0 ? valuePct(item.saleP75) : 0
             // 挂单：只画 P25~P75 的一整块；成交：同样只画自己的 P25~P75，半幅。
@@ -903,7 +836,7 @@ export function ServerListingBarChart(props: {
                     class="absolute inset-0 h-full w-full"
                     aria-hidden="true"
                   >
-                    {/* 最低价：极淡底色只交代大区归属，色块右边缘就是最低价位置 */}
+                    {/* 最低价：色块右边缘就是最低价位置 */}
                     <Show when={!props.hidden?.has('min')}>
                       <rect
                         x="0"
@@ -911,17 +844,17 @@ export function ServerListingBarChart(props: {
                         width={Math.max(listingPct, 0.6)}
                         height={PROFILE_HEIGHT}
                         fill={color.solid}
-                        fill-opacity="0.5"
+                        fill-opacity={color.minOpacity}
                       />
                     </Show>
                     <Show when={listingPath() && !props.hidden?.has('listing')}>
-                      {/* 挂单波形用该服务器所在大区的颜色，浅填充；成交仍是琥珀色 */}
+                      {/* 挂单波形：统一互通区使用克制单色，多 DC 国际服按大区着色；成交仍是琥珀色 */}
                       <path
                         d={listingPath()}
                         fill={color.solid}
-                        fill-opacity="0.15"
+                        fill-opacity={color.listingFillOpacity}
                         stroke={color.solid}
-                        stroke-opacity="0.3"
+                        stroke-opacity={color.listingStrokeOpacity}
                         stroke-width="1"
                         stroke-linejoin="round"
                         vector-effect="non-scaling-stroke"
@@ -1148,7 +1081,6 @@ export function ServerHistoryTrendChart(props: { history: any[]; animate?: boole
 }
 
 export function ServerHistoryScatterChart(props: { directory: WorldDirectory; history: any[]; scope: string; animate?: boolean }) {
-  const { getScopeKind, getChartGroupName, getChartGroupOrder, getChartGroupColor } = createChartHelpers(() => props.directory)
   let canvasRef!: HTMLCanvasElement
   const [loadError, setLoadError] = createSignal(false)
   const [renderState, setRenderState] = createSignal('loading')
@@ -1156,6 +1088,7 @@ export function ServerHistoryScatterChart(props: { directory: WorldDirectory; hi
   createEffect(() => {
     const data = props.history
     const scope = props.scope
+    const directory = props.directory
     if (loadError()) return
     if (!canvasRef || !data?.length) return
     const animate = props.animate !== false
@@ -1184,49 +1117,23 @@ export function ServerHistoryScatterChart(props: { directory: WorldDirectory; hi
       const allPrices = filtered.map(h => h.pricePerUnit)
       const maxPrice = allPrices.length > 0 ? Math.max(...allPrices) : 0
 
-      const scopeKind = getScopeKind(scope)
-      const byGroup: Record<string, any[]> = {}
-
-      for (const h of filtered) {
-        const group = getChartGroupName(scope, h.worldName)
-        if (!byGroup[group]) byGroup[group] = []
-        byGroup[group].push({
-          x: h.timestamp * 1000,
-          y: h.pricePerUnit,
-          qty: h.quantity,
-          world: h.worldName,
-        })
-      }
-
-      const groupNames = getChartGroupOrder(scope, Object.keys(byGroup))
-      const datasets = groupNames.map(name => ({
-        label: name,
-        data: byGroup[name],
+      const points = filtered.map(h => ({
+        x: h.timestamp * 1000,
+        y: h.pricePerUnit,
+        qty: h.quantity,
+        world: h.worldName,
+      }))
+      const { showLegend, datasets: datasetSpecs } = buildScatterDatasets(directory, scope, points)
+      const datasets = datasetSpecs.map(spec => ({
+        label: spec.label,
+        data: spec.data,
         pointRadius: (ctx: any) => {
           const qty = ctx.raw?.qty ?? 1
           return Math.min(20, Math.max(6, qty * 2))
         },
-        pointBackgroundColor: getChartGroupColor(scope, name).point,
+        pointBackgroundColor: spec.color.point,
         pointBorderColor: 'transparent',
       }))
-
-      if (scopeKind === 'world' && datasets.length === 0) {
-        datasets.push({
-          label: scope,
-          data: filtered.map(h => ({
-            x: h.timestamp * 1000,
-            y: h.pricePerUnit,
-            qty: h.quantity,
-            world: h.worldName,
-          })),
-          pointRadius: (ctx: any) => {
-            const qty = ctx.raw?.qty ?? 1
-            return Math.min(20, Math.max(6, qty * 2))
-          },
-          pointBackgroundColor: getChartGroupColor(scope, scope).point,
-          pointBorderColor: 'transparent',
-        })
-      }
 
       chart = new Chart(ctx, {
         plugins: [{ id: 'report-readiness', afterRender: () => { if (!disposed) setRenderState('ready') } }],
@@ -1237,7 +1144,7 @@ export function ServerHistoryScatterChart(props: { directory: WorldDirectory; hi
           responsive: true,
           maintainAspectRatio: false,
           plugins: {
-            legend: { display: scopeKind !== 'world', position: 'top' },
+            legend: { display: showLegend, position: 'top' },
             tooltip: {
               backgroundColor: '#ffffff',
               titleColor: '#0a0a0a',

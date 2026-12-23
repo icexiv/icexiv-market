@@ -13,8 +13,10 @@ import {
   getItemIconUrl,
   getItemInfo,
   getItemName,
+  getLegacyChinaDcLabel,
   isCrystalItem,
   isItemsLoaded,
+  selectedRegion,
   worldDirectory,
   type AggregatedItemData,
   type CompactRecipe,
@@ -78,6 +80,8 @@ function CompactRelationRow(props: {
   qtyTitle?: string
   extraNote?: string
   muted?: boolean
+  /** 两侧并排（md:grid-cols-2）时在窄 md 断点隐藏服名以保护名称列 */
+  compactSplit?: boolean
   selection?: RowSelectionControl
   data?: AggregatedItemData
   loading?: boolean
@@ -98,15 +102,21 @@ function CompactRelationRow(props: {
       const worldId = q.minListingWorldId
       const dcName = worldId != null ? dir.dcNameById(worldId) : null
       const worldName = worldId != null ? dir.worldName(worldId) : null
+      const region = worldId != null ? dir.regionById(worldId) : null
+      const unified = region ? dir.isUnifiedScopeRegion(region) : dir.isUnifiedScopeRegion(selectedRegion())
+      const legacyLabel = unified && worldName ? getLegacyChinaDcLabel(worldName) : null
+      const locationPart = unified
+        ? (worldName ? (legacyLabel ? `${worldName}（${legacyLabel}）` : worldName) : null)
+        : (dcName && worldName ? `${dcName} · ${worldName}` : worldName || dcName)
       const avg = positiveNum(q.averageSalePrice)
       const vel = positiveNum(q.dailySaleVelocity)
       const parts = [
         `${hq ? 'HQ' : 'NQ'} 最低 ${formatGil(price)} Gil`,
-        dcName && worldName ? `${dcName} · ${worldName}` : worldName || dcName,
+        locationPart,
         avg ? `均价 ${formatGil(avg)} Gil` : null,
         vel ? `销量 ${formatVelocityShort(vel)}` : null,
       ].filter(Boolean)
-      return { hq, price, dcName, title: parts.join(' · ') }
+      return { hq, price, dcName, worldName, unified, title: parts.join(' · ') }
     }
 
     const nq = buildQuality(false)
@@ -130,7 +140,7 @@ function CompactRelationRow(props: {
   })
 
   const QualityCell = (p: {
-    entry: { hq: boolean; price: number; dcName: string | null; title: string } | null | undefined
+    entry: { hq: boolean; price: number; dcName: string | null; worldName: string | null; unified: boolean; title: string } | null | undefined
     hq: boolean
     primary?: boolean
   }) => {
@@ -198,8 +208,26 @@ function CompactRelationRow(props: {
                     <span class={`text-right text-xs ${p.primary ? 'font-medium text-foreground' : 'text-foreground/75'}`}>
                       {formatCompactGil(entry().price)}
                     </span>
-                    <Show when={entry().dcName} fallback={<span class="hidden size-3.5 sm:inline-block" aria-hidden="true" />}>
-                      {(dc) => <DcBadge dcName={dc()} class="size-3.5 border-transparent text-[9px] opacity-85" />}
+                    <Show
+                      when={entry().unified}
+                      fallback={
+                        <Show when={entry().dcName} fallback={<span class="hidden size-3.5 sm:inline-block" aria-hidden="true" />}>
+                          {(dc) => <DcBadge dcName={dc()} class="size-3.5 border-transparent text-[9px] opacity-85" />}
+                        </Show>
+                      }
+                    >
+                      <Show when={entry().worldName}>
+                        {(world) => (
+                          <span
+                            class={
+                              'max-w-12 truncate text-[10px] font-normal leading-tight text-muted-foreground/75 ' +
+                              (props.compactSplit ? 'md:hidden lg:inline' : '')
+                            }
+                          >
+                            {world()}
+                          </span>
+                        )}
+                      </Show>
                     </Show>
                   </span>
                 )}
@@ -235,8 +263,27 @@ function CompactRelationRow(props: {
                     {(entry) => (
                       <>
                         <span class="text-right text-xs">{formatCompactGil(entry().price)}</span>
-                        <Show when={entry().dcName} fallback={<span class="hidden size-3.5 sm:inline-block" aria-hidden="true" />}>
-                          {(dc) => <DcBadge dcName={dc()} class="size-3.5 border-transparent text-[9px] opacity-85" />}
+                        <Show
+                          when={entry().unified}
+                          fallback={
+                            <Show when={entry().dcName} fallback={<span class="hidden size-3.5 sm:inline-block" aria-hidden="true" />}>
+                              {(dc) => <DcBadge dcName={dc()} class="size-3.5 border-transparent text-[9px] opacity-85" />}
+                            </Show>
+                          }
+                        >
+                          <Show when={entry().worldName}>
+                            {(world) => (
+                              <span
+                                class={
+                                  'max-w-12 truncate text-[10px] font-normal leading-tight ' +
+                                  (isSelected() ? 'opacity-70 ' : 'text-muted-foreground/75 ') +
+                                  (props.compactSplit ? 'md:hidden lg:inline' : '')
+                                }
+                              >
+                                {world()}
+                              </span>
+                            )}
+                          </Show>
                         </Show>
                       </>
                     )}
@@ -535,7 +582,7 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
     return Array.from({ length: diff })
   })
 
-  const LIST_GRID_CLASS = 'space-y-0.5 sm:grid sm:grid-cols-[auto_minmax(0,1fr)_auto_auto_auto] sm:gap-x-3 sm:gap-y-0.5 sm:space-y-0'
+  const LIST_GRID_CLASS = 'space-y-0.5 sm:grid sm:grid-cols-[auto_minmax(0,1fr)_auto_auto_auto] sm:gap-x-2.5 xl:gap-x-3 sm:gap-y-0.5 sm:space-y-0'
 
   const hasBoth = () => hasRecipes() && hasUses()
 
@@ -668,6 +715,7 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
                               qtyLabel={`×${qty}`}
                               qtyTitle={`每次制作需要 ${qty} 个`}
                               muted={isCrystalItem(ingId)}
+                              compactSplit={hasBoth()}
                               selection={{
                                 enabled: sel().enabled,
                                 quality: sel().quality,
@@ -773,6 +821,7 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
                           qtyLabel={`×${use.quantity}`}
                           mobileQtyPrefix="耗"
                           qtyTitle={`每次合成消耗 ${use.quantity} 个当前物品`}
+                          compactSplit={hasBoth()}
                           data={usesMarket.data()?.get(use.resultItemId)}
                           loading={usesMarket.loading() && usesMarket.data() === undefined}
                         />

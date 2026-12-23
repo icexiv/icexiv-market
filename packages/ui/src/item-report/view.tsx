@@ -159,7 +159,7 @@ export interface ItemReportViewProps {
 export function ItemReportView(props: ItemReportViewProps) {
   const directory = () => props.directory
   const itemId = () => String(props.itemId)
-  const scope = () => props.scope
+  const scope = () => props.directory.normalizeScope(props.scope)
   const hasItemActions = () => Boolean(props.itemActions)
   const [activeTab, setActiveTab] = createSignal('listings')
   const [historyChartTab, setHistoryChartTab] = createSignal('line')

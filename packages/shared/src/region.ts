@@ -82,16 +82,20 @@ export function getWorldDcName(worldId: number): string | null {
 }
 
 export function getWorldDisplayName(worldId: number): string {
-  const world = getWorldName(worldId)
+  const dir = worldDirectory()
+  const world = dir.worldName(worldId)
   if (!world) return `服务器 #${worldId}`
-  const dc = getWorldDcName(worldId)
+  if (dir.isUnifiedWorldId(worldId)) return world
+  const dc = dir.dcNameById(worldId)
   if (dc) return `${dc}·${world}`
   return world
 }
 
 export function getWorldDisplayNameByName(worldName: string): string {
   if (!worldName) return ''
-  const dc = worldDirectory().dcNameByWorldName(worldName)
+  const dir = worldDirectory()
+  if (dir.isUnifiedWorldName(worldName)) return worldName
+  const dc = dir.dcNameByWorldName(worldName)
   if (dc) return `${dc}·${worldName}`
   return worldName
 }
@@ -111,6 +115,7 @@ export interface ScopeOption {
 export function getAvailableScopes(): ScopeOption[] {
   const options: ScopeOption[] = []
   const regions = new Set<string>()
+  const dir = worldDirectory()
 
   // Region level
   for (const dc of dataCenters) {
@@ -120,14 +125,17 @@ export function getAvailableScopes(): ScopeOption[] {
     }
   }
 
-  // DC level
+  // DC level (only for multi-DC regions)
   for (const dc of dataCenters) {
-    options.push({ type: 'dc', value: dc.name, label: dc.name })
+    if (!dir.isUnifiedScopeRegion(dc.region)) {
+      options.push({ type: 'dc', value: dc.name, label: dc.name })
+    }
   }
 
   // World level
   for (const world of worlds) {
-    const dcName = worldDirectory().dcNameById(world.id)
+    const unified = dir.isUnifiedWorldId(world.id)
+    const dcName = unified ? null : dir.dcNameById(world.id)
     options.push({ type: 'world', value: world.name, label: dcName ? `${dcName}·${world.name}` : world.name })
   }
 

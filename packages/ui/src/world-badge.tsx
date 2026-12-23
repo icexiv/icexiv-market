@@ -3,6 +3,7 @@ import { createMemo, Show, splitProps } from 'solid-js'
 import {
   cn,
   getDcShortName,
+  getLegacyChinaDcLabel,
   type WorldDirectory,
 } from '@xiv-market/shared'
 
@@ -48,20 +49,38 @@ export function WorldBadge(props: {
     if (props.worldId != null) return props.directory.dcNameById(props.worldId)
     return null
   })
+  const isUnified = createMemo(() => {
+    if (props.worldName) return props.directory.isUnifiedWorldName(props.worldName)
+    if (props.worldId != null) return props.directory.isUnifiedWorldId(props.worldId)
+    return false
+  })
+  const tooltip = createMemo(() => {
+    const world = name()
+    if (!world) return undefined
+    if (isUnified()) {
+      const legacy = getLegacyChinaDcLabel(world)
+      return legacy ? `${world}（${legacy}）` : world
+    }
+    const dc = dcName()
+    return dc ? `${dc} · ${world}` : world
+  })
   const fallbackText = () => name() ?? (props.worldId != null ? `服务器 #${props.worldId}` : '-')
 
-  // 大区/服务器映射未加载时降级为纯文本
+  // 大区/服务器映射未加载时降级为纯文本；
+  // 统一互通区（如国服全 28 服、大洋洲单 DC）隐藏冗余的 DcBadge，仅显示清爽服务器名，旧大区退居 tooltip。
   return (
     <Show
       when={name() && dcName()}
       fallback={<span class={props.class}>{fallbackText()}</span>}
     >
       <span
-        class={cn('inline-flex items-center gap-1', props.class)}
-        title={`${dcName()} · ${name()}`}
+        class={cn('inline-flex min-w-0 items-center gap-1', props.class)}
+        title={tooltip()}
         {...rest}
       >
-        <DcBadge dcName={dcName()!} />
+        <Show when={!isUnified()}>
+          <DcBadge dcName={dcName()!} />
+        </Show>
         <span class="truncate">{name()}</span>
       </span>
     </Show>
