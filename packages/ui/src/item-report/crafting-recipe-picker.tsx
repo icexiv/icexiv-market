@@ -5,7 +5,6 @@ import { Popover } from '@kobalte/core/popover'
 import {
   getCraftJobIconId,
   getCraftJobName,
-  getCraftJobShortName,
   getIconUrl,
   getItemIconUrl,
   getItemName,
@@ -68,7 +67,8 @@ function computeDiffIngredients(
 }
 
 /**
- * 同构配方（仅水晶不同的多职业配方）行内微型职业胶囊：[锻][甲] 一键切换。
+ * 同构配方（仅水晶不同的多职业配方）行内职业图标切换栏：复用 FFXIV 能工巧匠职业图标一键切换，
+ * 固定宽高零布局抖动，并在悬浮 tooltip 与 aria-label 中保留完整职业名、等级与单件成本。
  */
 export function CrystalJobPills(props: {
   node: EvaluatedCraftingNode
@@ -80,7 +80,7 @@ export function CrystalJobPills(props: {
 
   return (
     <span
-      class="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-muted/70 p-0.5"
+      class="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-muted/65 p-0.5"
       role="group"
       aria-label={`${getItemName(props.node.itemId)} 可选制作职业`}
     >
@@ -93,38 +93,44 @@ export function CrystalJobPills(props: {
             entry.missingCount === 0 &&
             entry.unitCost > 0
           const jobName = () => getCraftJobName(entry.recipe.job)
-          const shortName = () => getCraftJobShortName(entry.recipe.job)
+          const iconId = () => getCraftJobIconId(entry.recipe.job)
+          const starsText = () => (entry.recipe.stars ? '★'.repeat(entry.recipe.stars) : '')
           const title = () => {
             const costText =
               entry.unitCost > 0
                 ? `约 ${formatGil(entry.unitCost)} Gil/件${entry.missingCount > 0 ? '+' : ''}`
                 : '暂无报价'
-            return `${jobName()} Lv.${entry.recipe.level} · ${costText}${isCheapest() ? '（最省）' : ''}`
+            return `${jobName()} · Lv.${entry.recipe.level}${starsText()} · ${costText}${isCheapest() ? ' · 最省' : ''}`
           }
 
           return (
             <ButtonPrimitive
               type="button"
+              data-job={entry.recipe.job}
+              data-recipe-id={entry.recipe.id}
               aria-pressed={active()}
-              aria-label={`切换为${jobName()}配方`}
+              aria-label={`切换为${jobName()}配方（Lv.${entry.recipe.level}${starsText()}${isCheapest() ? '，最省' : ''}）`}
               title={title()}
               onClick={(e: MouseEvent) => {
                 e.stopPropagation()
                 props.onSelectRecipe(entry.recipe.id)
               }}
               class={
-                'relative inline-flex cursor-pointer items-center justify-center rounded px-1.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ' +
-                (props.compact ? 'h-5.5 min-w-5.5 text-[11px]' : 'h-5 min-w-5 text-[11px]') +
+                'relative inline-flex shrink-0 cursor-pointer items-center justify-center rounded transition-[background-color,box-shadow,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ' +
+                (props.compact ? 'size-6.5' : 'size-5.5') +
                 ' ' +
                 (active()
-                  ? 'bg-background text-foreground shadow-2xs ring-1 ring-border'
-                  : 'text-muted-foreground hover:bg-background/60 hover:text-foreground')
+                  ? 'bg-background opacity-100 shadow-2xs ring-1 ring-foreground/20'
+                  : 'opacity-55 hover:bg-background/70 hover:opacity-100')
               }
             >
-              <span>{shortName()}</span>
+              <ItemIcon
+                urls={getIconUrl(iconId())}
+                class={props.compact ? 'size-4.5 rounded-[3px]' : 'size-4 rounded-[3px]'}
+              />
               <Show when={isCheapest() && !active()}>
                 <span
-                  class="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-emerald-600"
+                  class="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-emerald-600"
                   aria-hidden="true"
                 />
               </Show>
@@ -280,16 +286,10 @@ export function MultiRecipePicker(props: {
     const recipe = props.node.selectedRecipe?.recipe
     return recipe ? getCraftJobName(recipe.job) : '配方'
   }
-  const selectedJobShort = () => {
+  const selectedJobIconId = () => {
     const recipe = props.node.selectedRecipe?.recipe
-    return recipe ? getCraftJobShortName(recipe.job) : '配'
+    return recipe ? getCraftJobIconId(recipe.job) : 0
   }
-
-  const triggerText = () =>
-    props.labelOverride ??
-    (props.isMobile
-      ? `${selectedJobShort()} ${selectedIndex()}/${totalCount()}`
-      : `${selectedJobName()} · ${selectedIndex()}/${totalCount()}`)
 
   const handleSelect = (recipeId: number) => {
     props.onSelectRecipe(recipeId)
@@ -298,9 +298,28 @@ export function MultiRecipePicker(props: {
 
   const baseTriggerClass = () =>
     'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-background font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ' +
-    (props.isMobile ? 'min-h-6.5 px-2 text-[11px]' : 'h-6 px-1.5 text-[11px]') +
+    (props.isMobile ? 'min-h-6.5 px-1.5 text-[11px]' : 'h-6 px-1.5 text-[11px]') +
     ' ' +
     (props.triggerClass ?? '')
+
+  const triggerContent = () => (
+    <Show
+      when={!props.labelOverride}
+      fallback={<span>{props.labelOverride}</span>}
+    >
+      <>
+        <Show when={selectedJobIconId() > 0}>
+          <ItemIcon
+            urls={getIconUrl(selectedJobIconId())}
+            class="size-4 shrink-0 rounded-[3px]"
+          />
+        </Show>
+        <span class="tabular-nums">
+          {selectedIndex()}/{totalCount()}
+        </span>
+      </>
+    </Show>
+  )
 
   const chevron = (
     <svg
@@ -326,10 +345,10 @@ export function MultiRecipePicker(props: {
             type="button"
             class={baseTriggerClass()}
             onClick={(e: MouseEvent) => e.stopPropagation()}
-            aria-label={`选择 ${getItemName(props.node.itemId)} 的制作配方（当前第 ${selectedIndex()}/${totalCount()} 个）`}
-            title={`共 ${totalCount()} 个不同材料配方，点击对比切换`}
+            aria-label={`选择 ${getItemName(props.node.itemId)} 的制作配方（当前：${selectedJobName()}，第 ${selectedIndex()}/${totalCount()} 个）`}
+            title={`${selectedJobName()} · 共 ${totalCount()} 个不同材料配方，点击对比切换`}
           >
-            <span>{triggerText()}</span>
+            {triggerContent()}
             {chevron}
           </Popover.Trigger>
           <Popover.Portal>
@@ -367,9 +386,10 @@ export function MultiRecipePicker(props: {
           type="button"
           class={baseTriggerClass()}
           onClick={(e: MouseEvent) => e.stopPropagation()}
-          aria-label={`选择 ${getItemName(props.node.itemId)} 的制作配方（当前第 ${selectedIndex()}/${totalCount()} 个）`}
+          aria-label={`选择 ${getItemName(props.node.itemId)} 的制作配方（当前：${selectedJobName()}，第 ${selectedIndex()}/${totalCount()} 个）`}
+          title={`${selectedJobName()} · 共 ${totalCount()} 个不同材料配方，点击对比切换`}
         >
-          <span>{triggerText()}</span>
+          {triggerContent()}
           {chevron}
         </Dialog.Trigger>
         <Dialog.Portal>

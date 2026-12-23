@@ -5,12 +5,15 @@ import { Checkbox } from '@kobalte/core/checkbox'
 import { Tabs as TabsPrimitive } from '@kobalte/core/tabs'
 import {
   CRAFT_JOB_ICON_IDS,
+  computeCraftingNodeTotalSavings,
   formatShoppingListText,
   getCraftJobIconId,
   getCraftJobName,
   getIconUrl,
   getItemIconUrl,
   getItemName,
+  getLegacyChinaDcLabel,
+  selectedRegion,
   worldDirectory,
   type CraftingNodeMode,
   type CraftingNodeOverride,
@@ -166,7 +169,14 @@ function buildNodeTooltip(node: EvaluatedCraftingNode | undefined, quantity: num
     const dir = worldDirectory()
     const world = node.marketWorldId != null ? dir.worldName(node.marketWorldId) : null
     const dc = node.marketWorldId != null ? dir.dcNameById(node.marketWorldId) : null
-    const loc = dc && world ? `${dc}·${world}` : world || dc
+    const unified =
+      node.marketWorldId != null
+        ? dir.isUnifiedWorldId(node.marketWorldId)
+        : dir.isUnifiedScopeRegion(selectedRegion())
+    const legacy = unified && world ? getLegacyChinaDcLabel(world) : null
+    const loc = unified
+      ? (world ? (legacy ? `${world}（${legacy}）` : world) : null)
+      : (dc && world ? `${dc}·${world}` : world || dc)
     parts.push(`${node.quality === 'hq' ? 'HQ' : 'NQ'} 最低 ${formatGil(node.marketUnitPrice)} Gil${loc ? ` (${loc})` : ''}`)
   }
   const qData = node.quality === 'hq' ? node.marketData?.hq : node.marketData?.nq
@@ -421,7 +431,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
         unknown.push(item)
         continue
       }
-      const dcName = item.worldId != null ? dir.dcNameById(item.worldId) : null
+      const dcName = item.worldId != null && !dir.isUnifiedWorldId(item.worldId) ? dir.dcNameById(item.worldId) : null
       const key = `world:${item.worldId}`
       const group = byWorld.get(key) ?? { key, label: worldName, dcName, items: [], subtotal: 0 }
       group.items.push(item)
@@ -457,7 +467,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
       title: `${getItemName(props.itemId)} ×${props.targetCount} 采购清单`,
       getItemName,
       getWorldName: (id) => dir.worldName(id),
-      getDcName: (id) => dir.dcNameById(id),
+      getDcName: (id) => (dir.isUnifiedWorldId(id) ? null : dir.dcNameById(id)),
       groupByWorld: groupByWorld(),
     })
     const ok = await copyTextSafe(text)
@@ -485,10 +495,10 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
     })
   }
 
-  const DecisionPill = (p: { node: EvaluatedCraftingNode; mobile?: boolean }) => {
+  const DecisionPill = (p: { node: EvaluatedCraftingNode; quantity: number; mobile?: boolean }) => {
     const isLocked = () => p.node.mode !== 'auto'
     const isCraft = () => p.node.decision === 'craft'
-    const savings = () => p.node.savingsPerUnit
+    const totalSavings = () => computeCraftingNodeTotalSavings(p.node, p.quantity)
 
     const label = () => {
       if (isLocked()) {
@@ -496,7 +506,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
       }
       if (!ready()) return '待估价'
       if (isCraft()) {
-        const s = savings()
+        const s = totalSavings()
         if (s !== null && s >= 1) return `自搓省 ${formatGil(s)}`
         return '自搓'
       }
@@ -524,6 +534,14 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
         : `当前自动选择${isCraft() ? '自搓' : '直购'}`
       const next = nextDecisionMode(p.node)
       const nextDesc = next === 'auto' ? '恢复自动' : next === 'craft' ? '锁定自搓' : '锁定直购'
+      const s = totalSavings()
+      if (ready() && isCraft() && s !== null && s >= 1) {
+        const detail =
+          p.quantity > 1 && p.node.savingsPerUnit !== null && p.node.savingsPerUnit >= 1
+            ? `自搓 ×${p.quantity} 共省 ${formatGil(s)} Gil（单件约省 ${formatGil(p.node.savingsPerUnit)} Gil）`
+            : `自搓省 ${formatGil(s)} Gil`
+        return `${detail} · ${currentDesc}（点击${nextDesc}）`
+      }
       return `${currentDesc}（点击${nextDesc}）`
     }
 
@@ -907,6 +925,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                 const dcName = () => {
                   const n = node()
                   if (!n || n.decision !== 'buy' || n.buySource !== 'market' || n.marketWorldId == null) return null
+                  if (dir().isUnifiedWorldId(n.marketWorldId)) return null
                   return dir().dcNameById(n.marketWorldId)
                 }
 
@@ -1089,7 +1108,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                         </Show>
 
                         <Show when={isCraftable() && !isDisabled() && node()}>
-                          {(n) => <DecisionPill node={n()} />}
+                          {(n) => <DecisionPill node={n()} quantity={row.branchQuantity} />}
                         </Show>
 
                         <Show when={!isCraftable() && !isDisabled() && node()?.buySource === 'npc'}>
@@ -1201,7 +1220,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                       <Show when={!isDisabled() && (isCraftable() || node()?.buySource === 'npc' || node()?.canBeHq || row.collapsedChildCount > 0 || worldName())}>
                         <div class="mt-1.5 flex flex-wrap items-center gap-1.5 pl-13">
                           <Show when={isCraftable() && node()}>
-                            {(n) => <DecisionPill node={n()} mobile />}
+                            {(n) => <DecisionPill node={n()} quantity={row.branchQuantity} mobile />}
                           </Show>
 
                           <Show when={isCraftable() && node()}>
@@ -1232,7 +1251,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
 
                           <Show when={!isCraftable() && node()?.buySource === 'npc'}>
                             <span class="inline-flex h-5 items-center rounded border border-border bg-muted/70 px-1.5 text-[10px] font-medium text-muted-foreground">
-                              NPC {node()?.npcUnitPrice ? formatGil(node()!.npcUnitPrice!) : ''}
+                              NPC {node()?.npcUnitPrice ? `${formatGil(node()!.npcUnitPrice!)}${row.branchQuantity > 1 ? '/个' : ''}` : ''}
                             </span>
                           </Show>
 
@@ -1381,7 +1400,10 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                           const bought = () => checkedShopping().has(item.itemId)
                           const dir = () => worldDirectory()
                           const worldName = () => item.worldId != null ? dir().worldName(item.worldId) : null
-                          const dcName = () => item.worldId != null ? dir().dcNameById(item.worldId) : null
+                          const dcName = () =>
+                            item.worldId != null && !dir().isUnifiedWorldId(item.worldId)
+                              ? dir().dcNameById(item.worldId)
+                              : null
                           return (
                             <li
                               class={

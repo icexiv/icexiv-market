@@ -1137,6 +1137,23 @@ export function evaluateCraftingTree(
   }
 }
 
+/**
+ * 计算单个树节点在当前需求数量下的自搓总省额（与同行「直购总价」及「估算小计」保持同一数量口径）。
+ * 返回值按 `Math.round(buyUnitPrice * quantity) - Math.round(craftUnitPrice * quantity)` 对齐，
+ * 避免 `yield > 1` 摊薄单价小数导致的 1 Gil 展示偏差；无直购价或配方含缺货项时返回 null。
+ */
+export function computeCraftingNodeTotalSavings(
+  node: Pick<EvaluatedCraftingNode, 'buyUnitPrice' | 'craftUnitPrice' | 'craftMissingCount' | 'savingsPerUnit'>,
+  quantity: number,
+): number | null {
+  if (!Number.isFinite(quantity) || quantity <= 0) return null
+  if (node.savingsPerUnit === null || node.craftMissingCount > 0) return null
+  if (node.buyUnitPrice !== null && node.craftUnitPrice !== null) {
+    return Math.round(node.buyUnitPrice * quantity) - Math.round(node.craftUnitPrice * quantity)
+  }
+  return Math.round(node.savingsPerUnit * quantity)
+}
+
 export interface FormatShoppingListOptions {
   getItemName: (itemId: number) => string
   getWorldName?: (worldId: number) => string | null

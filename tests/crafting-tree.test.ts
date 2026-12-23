@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import {
   buildCraftingGraph,
   classifyNodeRecipes,
   collectCraftingPrefetchIds,
+  computeCraftingNodeTotalSavings,
   CRAFTING_TREE_MAX_DEPTH,
   CRAFTING_TREE_MAX_NODES,
   evaluateCraftingTree,
@@ -401,5 +403,90 @@ describe('crafting-tree engine', () => {
     expect(byWorld).toContain('[紫水栈桥]')
     expect(byWorld).toContain('[摩杜纳]')
     expect(byWorld).toContain('[NPC 商店]')
+  })
+
+  test('scales node crafting savings by branch quantity and stays exact with direct-buy minus subtotal', () => {
+    // 复现 #/item/51272 场景：损毁的水道部件 ×2（直购单价 988,888 vs 自搓单价 22,626）、切石 ×7（单件省 133）
+    const provider = makeProvider({
+      51272: [
+        { id: 1, job: 0, level: 100, yield: 1, ingredients: [[51273, 2], [51274, 7]] },
+      ],
+      51273: [
+        { id: 2, job: 1, level: 100, yield: 1, ingredients: [[9001, 1]] },
+      ],
+      51274: [
+        { id: 3, job: 3, level: 90, yield: 1, ingredients: [[9002, 1]] },
+      ],
+      // yield > 1 的小数摊薄单价场景：每次产 3，材料总价 100 -> 单价 33.333...
+      60000: [
+        { id: 4, job: 6, level: 90, yield: 3, ingredients: [[9003, 1]] },
+      ],
+    })
+    const prices = new Map([
+      makePrice(51272, 2_500_000),
+      makePrice(51273, 988_888),
+      makePrice(9001, 22_626),
+      makePrice(51274, 500),
+      makePrice(9002, 367),
+      makePrice(60000, 100),
+      makePrice(9003, 100),
+    ])
+
+    const res = evaluateCraftingTree(51272, prices, { targetCount: 1 }, provider)
+    const partNode = res.nodes.get(51273)!
+    const stoneNode = res.nodes.get(51274)!
+
+    expect(partNode.savingsPerUnit).toBe(966_262)
+    expect(computeCraftingNodeTotalSavings(partNode, 1)).toBe(966_262)
+    expect(computeCraftingNodeTotalSavings(partNode, 2)).toBe(1_932_524)
+    expect(Math.round(partNode.buyUnitPrice! * 2) - Math.round(partNode.craftUnitPrice! * 2)).toBe(1_932_524)
+
+    expect(stoneNode.savingsPerUnit).toBe(133)
+    expect(computeCraftingNodeTotalSavings(stoneNode, 7)).toBe(931)
+    expect(Math.round(stoneNode.buyUnitPrice! * 7) - Math.round(stoneNode.craftUnitPrice! * 7)).toBe(931)
+
+    // yield > 1 分数单价：总省额与四舍五入后的「直购总价 - 估算小计」恒等
+    const fracRes = evaluateCraftingTree(60000, prices, { targetCount: 2 }, provider)
+    const fracRoot = fracRes.root
+    for (const qty of [1, 2, 3, 5]) {
+      const expected = Math.round(fracRoot.buyUnitPrice! * qty) - Math.round(fracRoot.craftUnitPrice! * qty)
+      expect(computeCraftingNodeTotalSavings(fracRoot, qty)).toBe(expected)
+    }
+
+    // 非法数量或缺失直购/配方报价时返回 null
+    expect(computeCraftingNodeTotalSavings(partNode, 0)).toBeNull()
+    expect(computeCraftingNodeTotalSavings(partNode, -2)).toBeNull()
+    expect(
+      computeCraftingNodeTotalSavings(
+        { buyUnitPrice: 100, craftUnitPrice: 50, craftMissingCount: 1, savingsPerUnit: 50 },
+        3,
+      ),
+    ).toBeNull()
+  })
+
+  test('inline job tabs reuse craft job icons and tree panel binds quantity-scaled savings + unified-scope DC hiding', () => {
+    const pickerSrc = readFileSync(
+      new URL('../packages/ui/src/item-report/crafting-recipe-picker.tsx', import.meta.url),
+      'utf-8',
+    )
+    const panelSrc = readFileSync(
+      new URL('../packages/ui/src/item-report/crafting-tree-panel.tsx', import.meta.url),
+      'utf-8',
+    )
+
+    // CrystalJobPills 和 MultiRecipePicker 均使用真实能工巧匠职业图标而非中文单字简称
+    expect(pickerSrc).not.toContain('getCraftJobShortName')
+    expect(pickerSrc).toContain('getCraftJobIconId(entry.recipe.job)')
+    expect(pickerSrc).toContain('getIconUrl(iconId())')
+    expect(pickerSrc).toContain('getCraftJobIconId(recipe.job)')
+
+    // 桌面与移动端 DecisionPill 均传入 branchQuantity 并按数量口径计算自搓省
+    expect(panelSrc).toContain('computeCraftingNodeTotalSavings(p.node, p.quantity)')
+    expect(panelSrc).toContain('<DecisionPill node={n()} quantity={row.branchQuantity} />')
+    expect(panelSrc).toContain('<DecisionPill node={n()} quantity={row.branchQuantity} mobile />')
+
+    // 树节点与采购清单在统一互通区（如国服）隐藏冗余 DcBadge
+    expect(panelSrc).toContain('isUnifiedWorldId')
+    expect(panelSrc).toContain('getLegacyChinaDcLabel')
   })
 })
