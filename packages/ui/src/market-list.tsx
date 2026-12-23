@@ -11,13 +11,15 @@ import { formatTime } from './item-report/format'
 import { QualityBadge } from './quality-badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './table'
 import { WorldBadge } from './world-badge'
-import { createMarketListCache } from './market-list-cache'
+import { createMarketListCache, type MarketListCacheOptions } from './market-list-cache'
 
-export function createHomeMarketListCache() {
+export function createHomeMarketListCache(options?: MarketListCacheOptions) {
   const [revision, setRevision] = createSignal(0)
   const cache = createMarketListCache(
     (region, ids, signal) => fetchAggregatedData(region, ids.join(','), 'region', signal),
     () => setRevision(value => value + 1),
+    Date.now,
+    options,
   )
   return {
     load: cache.load,

@@ -5,6 +5,7 @@ import {
   selectedRegion, worldsReady, worldsLoadFailed, worldDirectory, getItemInfo, getItemName,
   isMarketItemId, parseMarketQuality, computeItemStats,
   getItemRecipes, getItemProductUses, getItemSources, getItemNpcShopPrice,
+  type MarketQuality,
 } from '@xiv-market/shared'
 import { ItemReportView } from '../item-report/view'
 import { ItemCraftingRelations, ItemSourceChips } from '../item-report/item-relations'
@@ -15,10 +16,10 @@ import { useErrorToast } from '../use-error-toast'
 import { ItemFavoriteSplitButton } from '../personal-market/favorite-controls'
 import { changePersonalMarket } from '../personal-market/store'
 
-// 在物品详情之间链式跳转时复用 30 秒聚合行情缓存，前进/后退无需重复拉取
+// 在物品详情之间链式跳转时复用 30 秒聚合行情缓存（batchSize=100 匹配 Universalis /aggregated 上限，递归树尽量 1 次请求拉完）
 let sharedRelationsCache: HomeMarketListCache | undefined
 function getRelationsMarketCache(): HomeMarketListCache {
-  sharedRelationsCache ??= createHomeMarketListCache()
+  sharedRelationsCache ??= createHomeMarketListCache({ batchSize: 100 })
   return sharedRelationsCache
 }
 
@@ -76,13 +77,26 @@ export default function ItemDetail() {
   const itemRecipes = createMemo(() => getItemRecipes(numericItemId()))
   const itemUses = createMemo(() => getItemProductUses(numericItemId()))
   const npcPrice = createMemo(() => getItemNpcShopPrice(numericItemId()))
-  const nqMarketMinPrice = createMemo(() => {
+  const scopedMarketStats = createMemo(() => {
     const data = marketMatched()?.[numericItemId()] ?? null
     if (!data) return null
     const rows = worldDirectory().filterRows(data.listings ?? [], scope())
-    const stats = computeItemStats(data, rows, item().canBeHq)
-    const min = stats?.nqMinListing?.pricePerUnit
+    return computeItemStats(data, rows, item().canBeHq)
+  })
+  const nqMarketMinPrice = createMemo(() => {
+    const min = scopedMarketStats()?.nqMinListing?.pricePerUnit
     return typeof min === 'number' && Number.isFinite(min) && min > 0 ? min : null
+  })
+  const hqMarketMinPrice = createMemo(() => {
+    const min = scopedMarketStats()?.hqMinListing?.pricePerUnit
+    return typeof min === 'number' && Number.isFinite(min) && min > 0 ? min : null
+  })
+  const explicitQuality = () => parseMarketQuality(searchParams.quality)
+  const effectiveRootQuality = createMemo<MarketQuality>(() => {
+    if (!item().canBeHq) return 'nq'
+    const explicit = explicitQuality()
+    if (explicit) return explicit
+    return hqMarketMinPrice() !== null ? 'hq' : 'nq'
   })
   const backHref = () => {
     const rawBack = typeof searchParams.back === 'string' ? searchParams.back.trim() : ''
@@ -104,7 +118,7 @@ export default function ItemDetail() {
       item={item()}
       scope={scope()}
       directory={worldDirectory()}
-      quality={parseMarketQuality(searchParams.quality)}
+      quality={explicitQuality()}
       onQualityChange={quality => setSearchParams({ quality })}
       npcPrice={npcPrice()}
       beforeStats={() => (
@@ -114,6 +128,8 @@ export default function ItemDetail() {
         <ItemCraftingRelations
           itemId={numericItemId()}
           scope={queryScope() || undefined}
+          quality={effectiveRootQuality()}
+          rootMarketPrice={{ nq: nqMarketMinPrice(), hq: hqMarketMinPrice() }}
           recipes={itemRecipes()}
           uses={itemUses()}
           cache={relationsCache}

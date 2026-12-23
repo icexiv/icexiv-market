@@ -72,3 +72,27 @@ test('reuses in-flight items and only aborts a batch after its last consumer lea
   requests[2]!.finish()
   expect((await retry).get(2)).toEqual(row(2))
 })
+
+test('supports configurable batchSize up to 100 for recursive crafting tree prefetch', async () => {
+  const batches: number[][] = []
+  const cache = createMarketListCache(async (_, ids) => {
+    batches.push(ids)
+    return ids.map(id => row(id))
+  }, () => {}, Date.now, { batchSize: 100 })
+
+  const ids = Array.from({ length: 65 }, (_, i) => i + 1)
+  const loaded = await cache.load('CN', ids, signal())
+  expect(loaded.size).toBe(65)
+  expect(batches).toHaveLength(1)
+  expect(batches[0]).toHaveLength(65)
+
+  // Values above 100 clamp to 100 (Universalis /aggregated limit)
+  const clampedBatches: number[][] = []
+  const clampedCache = createMarketListCache(async (_, reqIds) => {
+    clampedBatches.push(reqIds)
+    return reqIds.map(id => row(id))
+  }, () => {}, Date.now, { batchSize: 250 })
+  const bigIds = Array.from({ length: 120 }, (_, i) => i + 1)
+  await clampedCache.load('CN', bigIds, signal())
+  expect(clampedBatches.map(b => b.length)).toEqual([100, 20])
+})

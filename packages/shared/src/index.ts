@@ -18,4 +18,5 @@ export { getWorldDcName, getWorldDisplayName, getWorldDisplayNameByName, getDcNa
 export { callHandler, combineStyle, stringStyleToObject, isFunction } from './kobalte-utils'
 export * from './fish-items'
 export * from './item-relations'
+export * from './crafting-tree'
 export * from './market-catalog'

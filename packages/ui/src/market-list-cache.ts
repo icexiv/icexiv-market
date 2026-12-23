@@ -14,8 +14,14 @@ type Region = { entries: Map<number, Entry>; pending: Map<number, Task>; queued:
 
 const TTL = 30_000
 const MAX_ENTRIES_PER_REGION = 1_000
-const BATCH_SIZE = 20
+const DEFAULT_BATCH_SIZE = 20
+const MAX_BATCH_SIZE = 100
 const abortError = () => new DOMException('Request cancelled', 'AbortError')
+
+export interface MarketListCacheOptions {
+  /** 单次聚合请求最多合并的物品 ID 数量（Universalis /aggregated 上限 100，默认 20） */
+  batchSize?: number
+}
 
 function createTask(): Task {
   let resolve!: Task['resolve']
@@ -29,7 +35,13 @@ export function createMarketListCache(
   fetchRows: (region: string, ids: number[], signal: AbortSignal) => Promise<Row[]>,
   onUpdate: () => void,
   now = Date.now,
+  options?: MarketListCacheOptions,
 ) {
+  const rawBatchSize = options?.batchSize
+  const batchSize =
+    typeof rawBatchSize === 'number' && Number.isFinite(rawBatchSize)
+      ? Math.max(1, Math.min(MAX_BATCH_SIZE, Math.floor(rawBatchSize)))
+      : DEFAULT_BATCH_SIZE
   const regions = new Map<string, Region>()
 
   function forget(region: Region, id: number, task: Task) {
@@ -75,7 +87,7 @@ export function createMarketListCache(
             continue
           }
           tasks.set(id, task)
-          if (tasks.size === BATCH_SIZE) {
+          if (tasks.size === batchSize) {
             void fetchBatch(name, region, tasks)
             tasks = new Map()
           }
