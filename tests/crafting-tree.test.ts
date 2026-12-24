@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import {
+  buildBulkQualityOverrides,
+  buildCollapseAllOverrides,
   buildCraftingGraph,
   classifyNodeRecipes,
   collectCraftingPrefetchIds,
@@ -9,6 +11,8 @@ import {
   CRAFTING_TREE_MAX_NODES,
   evaluateCraftingTree,
   formatShoppingListText,
+  getNextToggleCraftMode,
+  isCraftingNodeExpanded,
   type CraftingDataProvider,
   type CraftingNodeOverride,
 } from '../packages/shared/src/crafting-tree'
@@ -464,7 +468,92 @@ describe('crafting-tree engine', () => {
     ).toBeNull()
   })
 
-  test('inline job tabs reuse craft job icons and tree panel binds quantity-scaled savings + unified-scope DC hiding', () => {
+  test('unifies expand=craft and collapse=buy with DP defaults, collapse-all, bulk HQ/NQ, and parent exclusion', () => {
+    // 1000 (成品) = 2× 2000 (昂贵半成品，自搓更省) + 3× 3000 (便宜半成品，直购更省) + 2× 4000 (原料，可 HQ)
+    // 2000 = 2× 2100 (二级自搓更省) -> 2100 = 2× 2110 (底层原料)
+    // 3000 = 2× 3100 (底层原料，昂贵)
+    const provider = makeProvider({
+      1000: [{ id: 1, job: 1, level: 100, yield: 1, ingredients: [[2000, 2], [3000, 3], [4000, 2]] }],
+      2000: [{ id: 2, job: 0, level: 100, yield: 1, ingredients: [[2100, 2]] }],
+      2100: [{ id: 3, job: 0, level: 100, yield: 1, ingredients: [[2110, 2]] }],
+      3000: [{ id: 4, job: 1, level: 100, yield: 1, ingredients: [[3100, 2]] }],
+    })
+    const prices = new Map([
+      makePrice(1000, 100_000, { hqPrice: 120_000 }),
+      makePrice(2000, 30_000, { hqPrice: 40_000 }),
+      makePrice(2100, 10_000, { hqPrice: 12_000 }),
+      makePrice(2110, 500, { hqPrice: 900 }),
+      makePrice(3000, 1_800, { hqPrice: 8_000 }),
+      makePrice(3100, 3_000),
+      makePrice(4000, 400, { hqPrice: 1_200 }),
+    ])
+
+    // 1. DP 默认态：2000 与 2100 自动展开自搓，3000 默认收起直购
+    const resDefault = evaluateCraftingTree(1000, prices, {}, provider)
+    expect(isCraftingNodeExpanded(resDefault.nodes.get(2000))).toBe(true)
+    expect(isCraftingNodeExpanded(resDefault.nodes.get(2100))).toBe(true)
+    expect(isCraftingNodeExpanded(resDefault.nodes.get(3000))).toBe(false)
+    expect(isCraftingNodeExpanded(resDefault.nodes.get(4000))).toBe(false)
+    // 采购清单 = 8×2110 (4,000) + 3×3000 (5,400) + 2×4000 (800) = 10,200
+    expect(resDefault.batchTotalCost).toBe(8 * 500 + 3 * 1_800 + 2 * 400)
+    expect(resDefault.shoppingList.map((i) => i.itemId).sort((a, b) => a - b)).toEqual([2110, 3000, 4000])
+    expect(resDefault.craftingSteps.map((s) => s.itemId)).toEqual([2100, 2000, 1000])
+
+    // 2. 点击收起 2000 -> 立即改为直购，2100 不再出现在制作工序与采购清单中
+    expect(getNextToggleCraftMode(resDefault.nodes.get(2000)!)).toBe('buy')
+    const resCollapse2000 = evaluateCraftingTree(
+      1000,
+      prices,
+      { overrides: new Map([[2000, { mode: getNextToggleCraftMode(resDefault.nodes.get(2000)!) }]]) },
+      provider,
+    )
+    expect(isCraftingNodeExpanded(resCollapse2000.nodes.get(2000))).toBe(false)
+    expect(resCollapse2000.batchTotalCost).toBe(2 * 30_000 + 3 * 1_800 + 2 * 400)
+    expect(resCollapse2000.craftingSteps.map((s) => s.itemId)).toEqual([1000])
+    expect(resCollapse2000.shoppingList.map((i) => i.itemId).sort((a, b) => a - b)).toEqual([2000, 3000, 4000])
+
+    // 3. 再次点击展开 2000 -> 返回 'auto' 恢复自搓
+    expect(getNextToggleCraftMode(resCollapse2000.nodes.get(2000)!)).toBe('auto')
+
+    // 4. 全部收起（深度=1）：所有可制作子节点收起为直购，工序仅剩根节点
+    const collapsedOverrides = buildCollapseAllOverrides(resDefault)
+    const resCollapsedAll = evaluateCraftingTree(1000, prices, { overrides: collapsedOverrides }, provider)
+    expect(isCraftingNodeExpanded(resCollapsedAll.nodes.get(2000))).toBe(false)
+    expect(isCraftingNodeExpanded(resCollapsedAll.nodes.get(3000))).toBe(false)
+    expect(resCollapsedAll.craftingSteps.map((s) => s.itemId)).toEqual([1000])
+    expect(resCollapsedAll.batchTotalCost).toBe(2 * 30_000 + 3 * 1_800 + 2 * 400)
+
+    // 5. 优先 HQ 批量切换：3000（即使 HQ 8,000 > 自搓 6,000）锁定直购 HQ，不会意外自动展开
+    const hqOverrides = buildBulkQualityOverrides(resDefault, 'hq')
+    const resHq = evaluateCraftingTree(1000, prices, { overrides: hqOverrides }, provider)
+    expect(isCraftingNodeExpanded(resHq.nodes.get(3000))).toBe(false)
+    expect(resHq.nodes.get(3000)!.quality).toBe('hq')
+    expect(resHq.nodes.get(2110)!.quality).toBe('hq')
+    expect(resHq.nodes.get(4000)!.quality).toBe('hq')
+    expect(resHq.batchTotalCost).toBe(8 * 900 + 3 * 8_000 + 2 * 1_200)
+    expect(resHq.shoppingList.find((i) => i.itemId === 3000)?.quality).toBe('hq')
+
+    // 切回全 NQ：清除品质覆盖
+    const nqOverrides = buildBulkQualityOverrides(resHq, 'nq', hqOverrides)
+    const resBackNq = evaluateCraftingTree(1000, prices, { overrides: nqOverrides }, provider)
+    expect(resBackNq.nodes.get(3000)!.quality).toBe('nq')
+    expect(resBackNq.nodes.get(2110)!.quality).toBe('nq')
+    expect(resBackNq.batchTotalCost).toBe(resDefault.batchTotalCost)
+
+    // 6. 取消勾选父节点 2000（disabled: true）：整支子树跳过，成本/清单/工序同步剔除 2000、2100、2110
+    const resExcludeParent = evaluateCraftingTree(
+      1000,
+      prices,
+      { overrides: new Map([[2000, { disabled: true }]]) },
+      provider,
+    )
+    expect(isCraftingNodeExpanded(resExcludeParent.nodes.get(2000))).toBe(false)
+    expect(resExcludeParent.batchTotalCost).toBe(3 * 1_800 + 2 * 400)
+    expect(resExcludeParent.shoppingList.map((i) => i.itemId).sort((a, b) => a - b)).toEqual([3000, 4000])
+    expect(resExcludeParent.craftingSteps.map((s) => s.itemId)).toEqual([1000])
+  })
+
+  test('inline job tabs reuse craft job icons and tree panel implements unified expand=craft table with P0 DC hiding', () => {
     const pickerSrc = readFileSync(
       new URL('../packages/ui/src/item-report/crafting-recipe-picker.tsx', import.meta.url),
       'utf-8',
@@ -480,13 +569,24 @@ describe('crafting-tree engine', () => {
     expect(pickerSrc).toContain('getIconUrl(iconId())')
     expect(pickerSrc).toContain('getCraftJobIconId(recipe.job)')
 
-    // 桌面与移动端 DecisionPill 均传入 branchQuantity 并按数量口径计算自搓省
-    expect(panelSrc).toContain('computeCraftingNodeTotalSavings(p.node, p.quantity)')
-    expect(panelSrc).toContain('<DecisionPill node={n()} quantity={row.branchQuantity} />')
-    expect(panelSrc).toContain('<DecisionPill node={n()} quantity={row.branchQuantity} mobile />')
+    // 统一心智模型：无独立 manualExpand 状态，展开态直接绑定 isCraftingNodeExpanded / getNextToggleCraftMode
+    expect(panelSrc).not.toContain('manualExpand')
+    expect(panelSrc).toContain('isCraftingNodeExpanded')
+    expect(panelSrc).toContain('getNextToggleCraftMode')
+    expect(panelSrc).toContain('computeCraftingNodeTotalSavings')
+    expect(panelSrc).toContain('NON_HQ_HATCH_BG')
+    expect(panelSrc).toContain("import { CopyButton } from '../copy-button'")
 
-    // 树节点与采购清单在统一互通区（如国服）隐藏冗余 DcBadge
+    // CopyButton 绝不嵌套在 <A> 内
+    const linkMatches = [...panelSrc.matchAll(/<A\b[\s\S]*?<\/A>/g)]
+    expect(linkMatches.length).toBeGreaterThan(0)
+    for (const match of linkMatches) {
+      expect(match[0]).not.toContain('<CopyButton')
+    }
+
+    // 树节点与采购清单遵守 P0 统一互通区隐藏冗余 DcBadge 规则
     expect(panelSrc).toContain('isUnifiedWorldId')
+    expect(panelSrc).toContain('isUnifiedScopeRegion')
     expect(panelSrc).toContain('getLegacyChinaDcLabel')
   })
 })

@@ -1154,6 +1154,88 @@ export function computeCraftingNodeTotalSavings(
   return Math.round(node.savingsPerUnit * quantity)
 }
 
+/**
+ * 统一心智模型：「展开 = 自搓，收起 = 直购」。
+ * 仅当节点有配方、未排除且当前决策为自搓时视为展开态。
+ */
+export function isCraftingNodeExpanded(
+  node: Pick<EvaluatedCraftingNode, 'hasRecipes' | 'disabled' | 'decision'> | undefined,
+): boolean {
+  return Boolean(node && node.hasRecipes && !node.disabled && node.decision === 'craft')
+}
+
+/**
+ * 切换单个可制作节点的「展开自搓 ↔ 收起直购」目标 mode。
+ * 若目标决策与当前 DP 最优决策一致，则回归 `'auto'` 以保持覆盖表干净。
+ */
+export function getNextToggleCraftMode(
+  node: Pick<EvaluatedCraftingNode, 'decision' | 'autoDecision'>,
+): CraftingNodeMode {
+  const target: 'buy' | 'craft' = node.decision === 'craft' ? 'buy' : 'craft'
+  return target === node.autoDecision ? 'auto' : target
+}
+
+/**
+ * 构造「全部收起（深度=1）」覆盖表：将除根节点外的全部可制作节点设为 `mode: 'buy'`，
+ * 保留已有配方选择、品质与排除状态，使所有一级材料立即转为直购叶子。
+ */
+export function buildCollapseAllOverrides(
+  result: Pick<CraftingTreeResult, 'rootItemId' | 'nodes'>,
+  existing?: ReadonlyMap<number, CraftingNodeOverride>,
+): Map<number, CraftingNodeOverride> {
+  const next = new Map<number, CraftingNodeOverride>(existing)
+  for (const [itemId, node] of result.nodes) {
+    if (itemId === result.rootItemId || !node.hasRecipes) continue
+    const prev = next.get(itemId) ?? {}
+    next.set(itemId, { ...prev, mode: 'buy' })
+  }
+  return next
+}
+
+/**
+ * 构造批量品质切换覆盖表（仅作用于非根节点的直购/可购买节点）：
+ * - `'nq'`：清除非根节点的品质覆盖，恢复默认 NQ；
+ * - `'hq'`：「优先 HQ」——仅对可 HQ 且存在有效 HQ 挂单价的节点设为 `'hq'`，
+ *   对当前处于收起直购态的可制作节点同步锁定 `mode: 'buy'`，避免切换 HQ 后因买价升高而意外自动展开。
+ */
+export function buildBulkQualityOverrides(
+  result: Pick<CraftingTreeResult, 'rootItemId' | 'nodes'>,
+  quality: MarketQuality,
+  existing?: ReadonlyMap<number, CraftingNodeOverride>,
+): Map<number, CraftingNodeOverride> {
+  const next = new Map<number, CraftingNodeOverride>(existing)
+  for (const [itemId, node] of result.nodes) {
+    if (itemId === result.rootItemId || node.disabled) continue
+    if (quality === 'nq') {
+      const prev = next.get(itemId)
+      if (!prev || prev.quality === undefined) continue
+      const updated: CraftingNodeOverride = { ...prev }
+      delete updated.quality
+      if (
+        updated.mode === undefined &&
+        updated.recipeId === undefined &&
+        updated.disabled === undefined
+      ) {
+        next.delete(itemId)
+      } else {
+        next.set(itemId, updated)
+      }
+      continue
+    }
+
+    if (!node.canBeHq || node.decision !== 'buy') continue
+    const hqPrice = positivePrice(node.marketData?.hq.minListingPrice)
+    if (hqPrice === null) continue
+    const prev = next.get(itemId) ?? {}
+    next.set(itemId, {
+      ...prev,
+      quality: 'hq',
+      ...(node.hasRecipes ? { mode: 'buy' as const } : {}),
+    })
+  }
+  return next
+}
+
 export interface FormatShoppingListOptions {
   getItemName: (itemId: number) => string
   getWorldName?: (worldId: number) => string | null

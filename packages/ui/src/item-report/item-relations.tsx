@@ -296,7 +296,7 @@ const USES_PAGE_SIZE = 5
  */
 export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
   const [activeTab, setActiveTab] = createSignal<CraftingPanelTab>('tree')
-  const [manualFullWidth, setManualFullWidth] = createSignal(false)
+  const [manualFullWidth, setManualFullWidth] = createSignal<boolean | null>(null)
   const [targetCount, setTargetCount] = createSignal(1)
   const [includeCrystals, setIncludeCrystals] = createSignal(true)
   const [includeNpcShop, setIncludeNpcShop] = createSignal(true)
@@ -308,7 +308,7 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
   createEffect(() => {
     props.itemId
     setActiveTab('tree')
-    setManualFullWidth(false)
+    setManualFullWidth(null)
     setTargetCount(1)
     setIncludeCrystals(true)
     setIncludeNpcShop(true)
@@ -320,9 +320,6 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
   const hasRecipes = () => props.recipes.length > 0
   const hasUses = () => props.uses.length > 0
   const hasBoth = () => hasRecipes() && hasUses()
-
-  const isFullWidth = () => !hasUses() || manualFullWidth() || activeTab() !== 'tree'
-  const isCompactDesktop = () => hasBoth() && !isFullWidth()
 
   const handleTabChange = (tab: CraftingPanelTab) => {
     setActiveTab(tab)
@@ -407,6 +404,13 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
       graph,
     )
   })
+
+  const hasExpandedChildNodes = createMemo(() => (craftingResult()?.craftingSteps.length ?? 0) > 1)
+  const isFullWidth = () =>
+    !hasUses() ||
+    activeTab() !== 'tree' ||
+    (manualFullWidth() !== null ? manualFullWidth()! : hasExpandedChildNodes())
+  const isCompactDesktop = () => hasBoth() && !isFullWidth()
 
   // 下游「可用于合成」筛选与分页
   const filteredUses = createMemo(() => {
@@ -498,6 +502,7 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
                 onIncludeNpcShopChange={setIncludeNpcShop}
                 overrides={overrides()}
                 onUpdateOverride={updateOverride}
+                onReplaceOverrides={setOverrides}
                 onResetCustomizations={resetCustomizations}
                 hasCustomizations={hasCustomizations()}
               />
