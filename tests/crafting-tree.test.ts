@@ -815,8 +815,14 @@ describe('crafting-tree engine', () => {
     expect(panelSrc).not.toContain('grid-cols-3')
     expect(panelSrc).not.toContain('value="steps"')
     expect(panelSrc).not.toContain('制作工序')
-    // 制作步骤信息融合进成本树展开节点与摘要条
+    // 制作步骤信息融合进成本树展开节点与统一紧凑顶栏（无冗余双顶栏与盒套盒）
+    expect(panelSrc).toContain('data-crafting-header')
+    expect(panelSrc).toContain('data-crafting-recipe-meta')
+    expect(panelSrc).toContain('data-crafting-cost-summary')
     expect(panelSrc).toContain('data-crafting-step-total')
     expect(panelSrc).toContain('data-craft-step-count={row.itemId}')
+    expect(panelSrc).not.toContain('rounded-lg border border-border/80 bg-muted/35')
+    expect(relationsSrc).toContain('gap-0!')
+    expect(relationsSrc).not.toContain('<span>制作配方</span>')
   })
 })

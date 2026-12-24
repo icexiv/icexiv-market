@@ -20,8 +20,7 @@ import { Card } from '../card'
 import { formatGil } from '../format'
 import { createMarketListCache } from '../market-list-cache'
 import { useErrorToast } from '../use-error-toast'
-import { useIsMobile } from './crafting-recipe-picker'
-import { CraftingTreePanel, RootRecipeJobSelector } from './crafting-tree-panel'
+import { CraftingTreePanel } from './crafting-tree-panel'
 import { ItemSourceChips, type ItemSourceChipsProps } from './source-chips'
 import type { ItemReportCraftTabBadge } from './view'
 
@@ -326,37 +325,18 @@ export function createCraftingWorkbench(opts: CraftingWorkbenchOptions) {
 export type CraftingWorkbenchState = ReturnType<typeof createCraftingWorkbench>
 
 /**
- * 物品详情页「合成分析」主 Tab 完整全宽工作台卡片（无多余套娃 Tab）：
- * - 顶栏：制作配方数 + 8 职业切换条；
+ * 物品详情页「合成分析」主 Tab 完整全宽工作台卡片（无多余套娃 Tab 与盒套盒）：
+ * - 统一紧凑顶栏：8 职业切换条（+ 多配方切换）| 配方元信息 | 实时成本与较直购对比；
  * - 主体：宽屏（>=1280px）左成本树 + 右采购清单，窄屏/移动（<1280px）单列双 Tab（成本树 | 采购清单）。
  */
 export function CraftingAnalysisCard(props: { state: CraftingWorkbenchState }) {
-  const isMobile = useIsMobile()
-  const recipeCount = () => props.state.craftingResult()?.root.evaluatedRecipes.length ?? props.state.recipes().length
-
   return (
     <Show when={props.state.hasRecipes() && props.state.craftingResult()}>
       {(result) => (
         <Card
-          class="mb-4 overflow-hidden py-0! sm:mb-6"
+          class="mb-4 gap-0! overflow-hidden py-0! sm:mb-6"
           data-report-section="crafting-relations"
         >
-          <div class="flex min-h-11 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3.5 py-2 sm:px-5">
-            <div class="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-              <span>制作配方</span>
-              <span class="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-muted px-1.5 text-[11px] leading-none font-medium tabular-nums text-muted-foreground">
-                {recipeCount()}
-              </span>
-            </div>
-
-            <RootRecipeJobSelector
-              root={result().root}
-              ready={result().ready}
-              isMobile={isMobile()}
-              onSelectRecipe={(recipeId) => props.state.updateOverride(props.state.itemId(), { recipeId })}
-            />
-          </div>
-
           <CraftingTreePanel
             itemId={props.state.itemId()}
             scope={props.state.scope()}

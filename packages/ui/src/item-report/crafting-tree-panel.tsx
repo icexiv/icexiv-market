@@ -1762,87 +1762,146 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
   )
 
   return (
-    <section class="flex min-w-0 flex-col gap-2.5 px-3.5 pt-3 pb-3.5 sm:px-5 sm:pt-3.5 sm:pb-4" aria-label="制作配方与成本树">
-      {/* 根节点摘要条：职业/等级/产出 + 当前方案成本 + 较直购对比 */}
-      <Show when={activeRootRecipe()}>
-        {(recipe) => (
-          <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-lg border border-border/80 bg-muted/35 px-2.5 py-2 text-xs sm:px-3">
-            <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-              <a
-                href={buildDbAnchorHref(props.itemId, `recipe-${recipe().id}`)}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="在 IceXIV DB 中查看该配方"
-                class="inline-flex items-center gap-1.5 font-medium text-foreground transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    <>
+      {/* 统一紧凑卡片顶栏：桌面（>=1024px）单行融合职业切换 + 配方元信息 + 实时成本；移动端自然排 2 行、无盒套盒 */}
+      <header
+        data-crafting-header
+        class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5 border-b border-border/70 bg-muted/20 px-3.5 py-2 sm:px-5 lg:flex lg:flex-nowrap lg:items-center lg:gap-2.5 lg:py-2.5"
+      >
+        <div class="col-span-2 flex items-center lg:shrink-0">
+          <RootRecipeJobSelector
+            root={root()}
+            ready={ready()}
+            isMobile={isMobile()}
+            onSelectRecipe={(recipeId) => props.onUpdateOverride(props.itemId, { recipeId })}
+          />
+        </div>
+
+        <Show when={activeRootRecipe()}>
+          {(recipe) => (
+            <>
+              <span class="hidden h-4 w-px shrink-0 bg-border/80 lg:inline-block" aria-hidden="true" />
+              <div
+                data-crafting-recipe-meta
+                title={`${getCraftJobName(recipe().job)}${recipe().level > 0 ? ` Lv.${recipe().level}${recipe().stars ? '★'.repeat(recipe().stars!) : ''}` : ''} · 产 ×${recipe().yield}${props.result.craftingSteps.length > 1 ? ` · 共 ${props.result.craftingSteps.length} 步制作` : ''}`}
+                class="flex min-w-0 items-center gap-x-1.5 text-xs whitespace-nowrap lg:mr-auto"
               >
-                <span>{getCraftJobName(recipe().job)}</span>
-                <Show when={recipe().level > 0}>
-                  <span class="text-[11px] font-normal tabular-nums text-muted-foreground">
-                    Lv.{recipe().level}{recipe().stars ? '★'.repeat(recipe().stars!) : ''}
-                  </span>
-                </Show>
-              </a>
-              <span class="text-[11px] tabular-nums text-muted-foreground">
-                单次产 ×{recipe().yield}
-              </span>
-              <Show when={props.result.craftingSteps.length > 1}>
-                <span
-                  data-crafting-step-total
-                  class="text-[11px] tabular-nums text-muted-foreground"
+                <a
+                  href={buildDbAnchorHref(props.itemId, `recipe-${recipe().id}`)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="在 IceXIV DB 中查看该配方"
+                  class="inline-flex min-w-0 items-center gap-1 font-medium text-foreground transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  · 共 {props.result.craftingSteps.length} 步制作
+                  <span class="truncate">{getCraftJobName(recipe().job)}</span>
+                  <Show when={recipe().level > 0}>
+                    <span class="shrink-0 text-[11px] font-normal tabular-nums text-muted-foreground">
+                      Lv.{recipe().level}{recipe().stars ? '★'.repeat(recipe().stars!) : ''}
+                    </span>
+                  </Show>
+                </a>
+                <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                  · 产 ×{recipe().yield}
                 </span>
-              </Show>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-2 tabular-nums">
-              <Show
-                when={ready()}
-                fallback={<Skeleton class="h-4 w-32" />}
-              >
-                <span class="font-medium text-foreground" data-crafting-batch-total>
-                  <span class="font-normal text-muted-foreground">
-                    {props.hasNodeOverrides ? '当前方案约 ' : '最优自搓约 '}
+                <Show when={props.result.craftingSteps.length > 1}>
+                  <span
+                    data-crafting-step-total
+                    class="hidden shrink-0 text-[11px] tabular-nums text-muted-foreground sm:inline"
+                  >
+                    · 共 {props.result.craftingSteps.length} 步
                   </span>
-                  {formatGil(props.result.batchTotalCost)}
-                  <Show when={props.result.batchMissingCount > 0}>+</Show>
-                  <span class="ml-0.5 font-normal text-muted-foreground">Gil</span>
-                </span>
-
-                <Show when={rootComparison()}>
-                  {(cmp) => {
-                    const qSuffix = () => (root().canBeHq ? ` ${root().quality.toUpperCase()} ` : '')
-                    return (
-                      <>
-                        <Show when={cmp().kind === 'craft-cheaper'}>
-                          <span class="inline-flex h-5 items-center rounded-md border border-emerald-200 bg-emerald-50 px-1.5 text-[11px] font-medium text-emerald-700">
-                            较直购{qSuffix()}省 {formatGil((cmp() as { diff: number }).diff)} ({(cmp() as { pct: number }).pct.toFixed(1)}%)
-                          </span>
-                        </Show>
-                        <Show when={cmp().kind === 'buy-cheaper'}>
-                          <span class="inline-flex h-5 items-center rounded-md border border-border bg-background px-1.5 text-[11px] text-muted-foreground">
-                            较直购{qSuffix()}贵 {formatGil(-(cmp() as { diff: number }).diff)} · 建议直购
-                          </span>
-                        </Show>
-                        <Show when={cmp().kind === 'incomplete'}>
-                          <span class="inline-flex h-5 items-center rounded-md border border-amber-200/90 bg-amber-50/85 px-1.5 text-[11px] font-medium text-amber-800">
-                            含 {(cmp() as { missing: number }).missing} 项{props.allowedWorldIds ? '无货' : '缺货'}
-                          </span>
-                        </Show>
-                        <Show when={cmp().kind === 'no-buy'}>
-                          <span class="text-[11px] text-muted-foreground">板子暂无直购报价</span>
-                        </Show>
-                      </>
-                    )
-                  }}
                 </Show>
-              </Show>
-            </div>
-          </div>
-        )}
-      </Show>
+              </div>
+            </>
+          )}
+        </Show>
 
-      {/* 工具栏：宽屏（>=1280px）左右直排口径与动作；窄屏（<1280px）干净双 Tab（成本树 / 采购清单） */}
+        <div
+          data-crafting-cost-summary
+          class="flex shrink-0 items-center justify-end gap-1.5 text-xs tabular-nums sm:gap-2"
+        >
+          <Show
+            when={ready()}
+            fallback={<Skeleton class="h-4 w-28 sm:w-36" />}
+          >
+            <span
+              class="whitespace-nowrap font-medium text-foreground"
+              data-crafting-batch-total
+              title={`${props.hasNodeOverrides ? '当前方案' : '最优自搓'}约 ${formatGil(props.result.batchTotalCost)}${props.result.batchMissingCount > 0 ? '+' : ''} Gil`}
+            >
+              <span class="font-normal text-muted-foreground">
+                <span class="hidden sm:inline">{props.hasNodeOverrides ? '当前方案' : '最优自搓'}</span>
+                约{' '}
+              </span>
+              {formatGil(props.result.batchTotalCost)}
+              <Show when={props.result.batchMissingCount > 0}>+</Show>
+              <span class="ml-0.5 font-normal text-muted-foreground">Gil</span>
+            </span>
+
+            <Show when={rootComparison()}>
+              {(cmp) => {
+                const qSuffix = () => (root().canBeHq ? ` ${root().quality.toUpperCase()} ` : '')
+                return (
+                  <>
+                    <Show when={cmp().kind === 'craft-cheaper'}>
+                      {(() => {
+                        const c = () => cmp() as { diff: number; pct: number }
+                        const pctText = () => `${c().pct.toFixed(1)}%`
+                        return (
+                          <span
+                            title={`较直购${qSuffix()}省 ${formatGil(c().diff)} Gil (${pctText()})`}
+                            class="inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-md border border-emerald-200 bg-emerald-50 px-1.5 text-[11px] font-medium text-emerald-700"
+                          >
+                            <span class="hidden sm:inline">
+                              较直购{qSuffix()}省 {formatGil(c().diff)} ({pctText()})
+                            </span>
+                            <span class="sm:hidden">
+                              省 {c().pct >= 1 ? pctText() : formatGil(c().diff)}
+                            </span>
+                          </span>
+                        )
+                      })()}
+                    </Show>
+                    <Show when={cmp().kind === 'buy-cheaper'}>
+                      {(() => {
+                        const c = () => cmp() as { diff: number }
+                        return (
+                          <span
+                            title={`较直购${qSuffix()}贵 ${formatGil(-c().diff)} Gil · 建议直购`}
+                            class="inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-md border border-border bg-background px-1.5 text-[11px] text-muted-foreground"
+                          >
+                            <span class="hidden sm:inline">
+                              较直购{qSuffix()}贵 {formatGil(-c().diff)} · 建议直购
+                            </span>
+                            <span class="sm:hidden">建议直购</span>
+                          </span>
+                        )
+                      })()}
+                    </Show>
+                    <Show when={cmp().kind === 'incomplete'}>
+                      <span class="inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-md border border-amber-200/90 bg-amber-50/85 px-1.5 text-[11px] font-medium text-amber-800">
+                        含 {(cmp() as { missing: number }).missing} 项{props.allowedWorldIds ? '无货' : '缺货'}
+                      </span>
+                    </Show>
+                    <Show when={cmp().kind === 'no-buy'}>
+                      <span
+                        title="板子暂无直购报价"
+                        class="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground"
+                      >
+                        <span class="hidden sm:inline">板子暂无直购报价</span>
+                        <span class="sm:hidden">无直购价</span>
+                      </span>
+                    </Show>
+                  </>
+                )
+              }}
+            </Show>
+          </Show>
+        </div>
+      </header>
+
+      <section class="flex min-w-0 flex-col gap-2.5 px-3.5 pt-2.5 pb-3.5 sm:px-5 sm:pt-3 sm:pb-4" aria-label="制作配方与成本树">
+        {/* 工具栏：宽屏（>=1280px）左右直排口径与动作；窄屏（<1280px）干净双 Tab（成本树 / 采购清单） */}
       <Show
         when={isWideDesktop()}
         fallback={
@@ -1928,5 +1987,6 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
         </div>
       </Show>
     </section>
+    </>
   )
 }
