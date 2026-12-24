@@ -163,7 +163,7 @@ export function CrystalJobPills(props: {
   )
 }
 
-function RecipeOptionList(props: {
+export function RecipeOptionList(props: {
   node: EvaluatedCraftingNode
   ready: boolean
   onSelect: (recipeId: number) => void

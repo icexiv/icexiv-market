@@ -795,11 +795,10 @@ describe('crafting-tree engine', () => {
     expect(sourceChipsSrc).not.toContain('MOBILE_INLINE_LIMIT')
     expect(metaLayoutSrc).not.toContain('recipes-summary')
 
-    // 3. 统一固定位置「展开自搓 / 收起直购」胶囊，不再有分裂的旧版双按钮
+    // 3. 桌面端统一固定位置「展开自搓 / 收起直购」胶囊；移动端使用单点状态胶囊（自搓 ▾ / 直购 ▸）
     expect(panelSrc).toContain('data-craft-mode-toggle={row.itemId}')
     expect(panelSrc).toContain('const renderCraftModeToggle = (mobile: boolean) =>')
     expect(panelSrc.match(/\{renderCraftModeToggle\(false\)\}/g)?.length).toBe(1)
-    expect(panelSrc.match(/\{renderCraftModeToggle\(true\)\}/g)?.length).toBe(2)
     expect(panelSrc).not.toContain('data-collapse-buy')
     expect(panelSrc).not.toContain('data-expand-craft-hint')
 
@@ -824,5 +823,25 @@ describe('crafting-tree engine', () => {
     expect(panelSrc).not.toContain('rounded-lg border border-border/80 bg-muted/35')
     expect(relationsSrc).toContain('gap-0!')
     expect(relationsSrc).not.toContain('<span>制作配方</span>')
+
+    // 5. 移动端（< sm）原生减负契约：边到边、单颗职业胶囊、单行工具栏+⋯菜单、吸底汇总切换条，且不回归桌面端
+    const mobileControlsSrc = readFileSync(
+      new URL('../packages/ui/src/item-report/crafting-mobile-controls.tsx', import.meta.url),
+      'utf-8',
+    )
+    expect(relationsSrc).toContain('-mx-3 -mt-4')
+    expect(relationsSrc).toContain('sm:mx-0 sm:mt-0 sm:mb-6 sm:rounded-xl! sm:border! sm:shadow-sm!')
+    expect(panelSrc).toContain('data-mobile-crafting-header')
+    expect(panelSrc).toContain('data-mobile-toolbar-row')
+    expect(panelSrc).toContain('MobileRootJobPill')
+    expect(panelSrc).toContain('MobileOverflowMenu')
+    expect(panelSrc).toContain('MobileCraftBottomBar')
+    expect(panelSrc).toContain('MobileLedgerQualitySwitch')
+    expect(mobileControlsSrc).toContain('data-mobile-job-pill="picker"')
+    expect(mobileControlsSrc).toContain('data-mobile-more-actions')
+    expect(mobileControlsSrc).toContain('data-mobile-craft-bar')
+    expect(mobileControlsSrc).toContain('data-mobile-tab="tree"')
+    expect(mobileControlsSrc).toContain('data-mobile-tab="shopping"')
+    expect(mobileControlsSrc).toContain('sm:hidden')
   })
 })

@@ -334,7 +334,7 @@ export function CraftingAnalysisCard(props: { state: CraftingWorkbenchState }) {
     <Show when={props.state.hasRecipes() && props.state.craftingResult()}>
       {(result) => (
         <Card
-          class="mb-4 gap-0! overflow-hidden py-0! sm:mb-6"
+          class="-mx-3 -mt-4 mb-4 gap-0! overflow-hidden rounded-none! border-x-0! border-t-0! py-0! shadow-none! sm:mx-0 sm:mt-0 sm:mb-6 sm:rounded-xl! sm:border! sm:shadow-sm!"
           data-report-section="crafting-relations"
         >
           <CraftingTreePanel

@@ -332,7 +332,9 @@ export function PurchaseScopePicker(props: PurchaseScopePickerProps) {
     const s = props.scope
     if (s.kind === 'all') {
       if (props.ready && props.usedWorldCount > 1) {
-        return `采购: ${props.baseScopeLabel} · ${props.usedWorldCount}服`
+        return props.isMobile
+          ? `采购: ${props.baseScopeLabel}·${props.usedWorldCount}服`
+          : `采购: ${props.baseScopeLabel} · ${props.usedWorldCount}服`
       }
       return `采购: ${props.baseScopeLabel}`
     }

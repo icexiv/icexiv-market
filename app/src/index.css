@@ -60,3 +60,10 @@
   animation: none !important;
   transition: none !important;
 }
+
+/* Mobile crafting sticky bottom bar safe clearance so last row and ICP footer stay fully visible. */
+@media (max-width: 639px) {
+  body:has([data-mobile-craft-bar]) {
+    padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
+  }
+}
