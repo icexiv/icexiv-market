@@ -6,6 +6,7 @@ import {
   setItemRelationsMaps,
   type RawMarketProfileRecipe,
   type RawMarketProfileSource,
+  type RawMarketProfileUses,
 } from './item-relations'
 
 export interface ItemInfo {
@@ -74,6 +75,7 @@ type ItemsPayload = Record<
     ra?: number
     r?: readonly RawMarketProfileRecipe[]
     s?: RawMarketProfileSource
+    u?: RawMarketProfileUses
   }
 >
 
@@ -199,6 +201,7 @@ export async function loadItems(): Promise<void> {
         setItemRelationsMaps(
           result.data.relations.recipesByResult,
           result.data.relations.sourcesByItem,
+          result.data.relations.extraUsesByItem,
         )
       }
       setLoadedItemsSource(result.source)

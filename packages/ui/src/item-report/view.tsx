@@ -1,5 +1,6 @@
 import { createMemo, createSignal, createEffect, Show, For, onMount, onCleanup, type JSX } from 'solid-js'
 import { Root as ButtonPrimitive } from '@kobalte/core/button'
+import { Tabs as TabsPrimitive } from '@kobalte/core/tabs'
 import { computeItemStats, DB_ORIGIN, filterMarketQuality, getIconUrl, baseUrl, isFishItem, type ItemInfo, type WorldDirectory, type ItemReportMarketState, type ItemReportHistoryState, type MarketQuality } from '@xiv-market/shared'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../card'
 import { QualityBadge } from '../quality-badge'
@@ -131,6 +132,22 @@ function ItemSourceLinks(props: { itemId: number; itemName: string; compact?: bo
   )}</For>
 }
 
+export type ItemDetailMainTab = 'market' | 'craft'
+
+export interface ItemReportCraftTabBadge {
+  costText: string
+  savingsText?: string
+  isCheaper?: boolean
+  title?: string
+}
+
+export interface ItemReportCraftTab {
+  activeTab: ItemDetailMainTab
+  onTabChange: (tab: ItemDetailMainTab) => void
+  badge?: ItemReportCraftTabBadge | null
+  render: () => JSX.Element
+}
+
 export interface ItemReportViewProps {
   itemId: number
   item: ItemInfo
@@ -147,10 +164,10 @@ export interface ItemReportViewProps {
   itemActions?: () => JSX.Element
   actions?: (compact: boolean) => JSX.Element
   refreshAction?: () => JSX.Element
-  /** 位于 Sticky Header 下方、HQ/NQ 统计卡上方的网页端补充区（来源小卡等） */
+  /** 位于 Sticky Header 下方、主 Tab 上方的网页/截图端补充区（来源 / 用途对称单行标签云等） */
   beforeStats?: () => JSX.Element
-  /** 制作配方与下游产物关联区：桌面端位于统计卡上方，移动端排在价格统计卡下方以优先露出首屏价格 */
-  relationsSlot?: () => JSX.Element
+  /** 网页端有制作配方时启用「市场概览 | 合成分析」顶层主 Tab；无配方或截图端省略则直接呈现市场概览 */
+  craftTab?: ItemReportCraftTab
   /** NPC 金币商店参考价，用于在挂单成交分布图上绘制红色虚线 */
   npcPrice?: number | null
 }
@@ -510,12 +527,64 @@ export function ItemReportView(props: ItemReportViewProps) {
 
       {props.beforeStats?.()}
 
-      <div class="flex flex-col">
-        <Show when={props.relationsSlot}>
-          {(slot) => <div class="order-2 md:order-1">{slot()()}</div>}
-        </Show>
+      {/* 整页唯一顶层主 Tab：有制作配方时呈现「市场概览 | 合成分析」；无配方或截图端隐藏 Tab 栏直接展示市场概览 */}
+      <Show when={props.craftTab}>
+        {(ct) => (
+          <TabsPrimitive
+            value={ct().activeTab}
+            onChange={(val) => ct().onTabChange(val as ItemDetailMainTab)}
+            class="mb-4 sm:mb-5"
+            data-item-main-tabs
+          >
+            <TabsPrimitive.List
+              aria-label="物品详情视图"
+              class="flex items-center gap-5 border-b border-border sm:gap-7"
+            >
+              <TabsPrimitive.Trigger
+                value="market"
+                data-main-tab="market"
+                class="relative -mb-px inline-flex cursor-pointer items-center gap-1.5 border-b-2 border-transparent pb-2.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[selected]:border-foreground data-[selected]:text-foreground"
+              >
+                <span>市场概览</span>
+              </TabsPrimitive.Trigger>
+              <TabsPrimitive.Trigger
+                value="craft"
+                data-main-tab="craft"
+                title={ct().badge?.title}
+                class="relative -mb-px inline-flex min-w-0 cursor-pointer items-center gap-1.5 border-b-2 border-transparent pb-2.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[selected]:border-foreground data-[selected]:text-foreground"
+              >
+                <span>合成分析</span>
+                <Show when={ct().badge}>
+                  {(b) => (
+                    <span
+                      data-craft-tab-badge
+                      class={
+                        'inline-flex h-5 items-center gap-1 rounded-full px-1.5 text-[11px] leading-none font-medium tabular-nums ' +
+                        (b().isCheaper
+                          ? 'border border-emerald-200/90 bg-emerald-50 text-emerald-700'
+                          : 'bg-muted text-muted-foreground')
+                      }
+                    >
+                      <span>{b().costText}</span>
+                      <Show when={b().savingsText}>
+                        <span>· {b().savingsText}</span>
+                      </Show>
+                    </span>
+                  )}
+                </Show>
+              </TabsPrimitive.Trigger>
+            </TabsPrimitive.List>
+          </TabsPrimitive>
+        )}
+      </Show>
 
-        <div class="order-1 md:order-2">
+      {/* Tab 2: 合成分析工作台 */}
+      <Show when={props.craftTab && props.craftTab.activeTab === 'craft'}>
+        {props.craftTab!.render()}
+      </Show>
+
+      {/* Tab 1: 市场概览（默认视图；无配方或截图端始终显示） */}
+      <Show when={!props.craftTab || props.craftTab.activeTab === 'market'}>
       <Show
         when={stats()}
         fallback={
@@ -659,8 +728,6 @@ export function ItemReportView(props: ItemReportViewProps) {
           </CardContent>
         </Card>
       </Show>
-        </div>
-      </div>
 
       {/* 失败时整区隐藏（错误由统计卡统一呈现）；加载成功但无挂单时
           卡片保留、内容提示无数据，避免页面结构跳动 */}
@@ -920,6 +987,7 @@ export function ItemReportView(props: ItemReportViewProps) {
             </TabsContent>
           </Tabs>
         </div>
+      </Show>
       </Show>
     </div>
   )

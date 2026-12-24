@@ -5,6 +5,7 @@ import {
   computeRecipeCost,
   createDefaultRecipeSelections,
   decodeMarketProfileRelations,
+  getItemExtraUses,
   getItemNpcShopPrice,
   getItemProductUses,
   getItemRecipes,
@@ -155,7 +156,8 @@ describe('item-relations', () => {
     const extended = decodeMarketProfileRelations({
       5057: {
         r: [[43, 1, 16, 1, [[5111, 3], [2, 1]]]],
-        s: { g: [68, 1], q: 2 },
+        s: { g: [68, 1], q: 2, ga: 1, fi: 1, rt: 1, lv: 1, cc: 1, v: 3 },
+        u: { lv: 4, q: 2, e: 1, mo: 1, cc: 2 },
       },
       21800: {
         r: [[44, 1, 100, 2, [[5057, 1]], 3]],
@@ -177,7 +179,20 @@ describe('item-relations', () => {
     expect(extended.sourcesByItem.get(5057)).toEqual({
       gilShop: { price: 68, restricted: true },
       questCount: 2,
+      hasGathering: true,
+      hasFishing: true,
+      hasRetainer: true,
+      leveCount: 1,
+      hasCompanyCraft: true,
+      extra: [{ key: 'v', count: 3 }],
     })
+    expect(extended.extraUsesByItem.get(5057)).toEqual([
+      { key: 'lv', count: 4 },
+      { key: 'q', count: 2 },
+      { key: 'e' },
+      { key: 'mo' },
+      { key: 'cc', count: 2 },
+    ])
     expect(extended.sourcesByItem.get(5111)).toEqual({
       gilShop: { price: 18 },
     })
@@ -188,11 +203,16 @@ describe('item-relations', () => {
         { currencyKey: 'item:25', currencyItemId: 25, cost: 100 },
       ],
     })
+
+    // setItemRelationsData 支持透传 extraUses 并通过 getItemExtraUses 查询
+    setItemRelationsData(SAMPLE_RECIPES, SAMPLE_SOURCES, { 5057: [{ key: 'lv', count: 3 }] })
+    expect(getItemExtraUses(5057)).toEqual([{ key: 'lv', count: 3 }])
+    expect(getItemExtraUses(21800)).toEqual([])
   })
 
   test('relation rows place CopyButton outside link navigation and share CopyButton with report header', () => {
-    const relationsSrc = readFileSync(
-      new URL('../packages/ui/src/item-report/item-relations.tsx', import.meta.url),
+    const panelSrc = readFileSync(
+      new URL('../packages/ui/src/item-report/crafting-tree-panel.tsx', import.meta.url),
       'utf-8',
     )
     const viewSrc = readFileSync(
@@ -201,15 +221,15 @@ describe('item-relations', () => {
     )
 
     expect(viewSrc).toContain("import { CopyButton } from '../copy-button'")
-    expect(relationsSrc).toContain("import { CopyButton } from '../copy-button'")
-    expect(relationsSrc).toContain('<CopyButton')
+    expect(panelSrc).toContain("import { CopyButton } from '../copy-button'")
+    expect(panelSrc).toContain('<CopyButton')
 
     // CopyButton must sit as a sibling after </A>, never nested inside <A>...</A>
-    const linkMatches = [...relationsSrc.matchAll(/<A\b[\s\S]*?<\/A>/g)]
+    const linkMatches = [...panelSrc.matchAll(/<A\b[\s\S]*?<\/A>/g)]
     expect(linkMatches.length).toBeGreaterThan(0)
     for (const match of linkMatches) {
       expect(match[0]).not.toContain('<CopyButton')
     }
-    expect(relationsSrc).toMatch(/<\/A>\s*<CopyButton\b/)
+    expect(panelSrc).toMatch(/<\/A>\s*<CopyButton\b/)
   })
 })

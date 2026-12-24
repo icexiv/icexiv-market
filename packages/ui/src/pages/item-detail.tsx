@@ -3,32 +3,27 @@ import { A, useParams, useSearchParams } from '@solidjs/router'
 import {
   fetchMarketData, fetchHistoryData, createQueryResource, matchedData,
   selectedRegion, worldsReady, worldsLoadFailed, worldDirectory, getItemInfo, getItemName,
-  isMarketItemId, parseMarketQuality, computeItemStats,
-  getItemRecipes, getItemProductUses, getItemSources, getItemNpcShopPrice,
+  isItemsLoaded, isMarketItemId, parseMarketQuality, computeItemStats,
+  getItemRecipes, getItemProductUses, getItemExtraUses, getItemSources, getItemNpcShopPrice,
   type MarketQuality,
 } from '@xiv-market/shared'
-import { ItemReportView } from '../item-report/view'
-import { ItemCraftingRelations, ItemSourceChips } from '../item-report/item-relations'
-import { createHomeMarketListCache, type HomeMarketListCache } from '../market-list'
+import { ItemReportView, type ItemDetailMainTab } from '../item-report/view'
+import {
+  CraftingAnalysisCard,
+  createCraftingWorkbench,
+  ItemSourceChips,
+} from '../item-report/item-relations'
 import { ScopeSelect } from '../scope-select'
 import { RefreshButton } from '../refresh-button'
 import { useErrorToast } from '../use-error-toast'
 import { ItemFavoriteSplitButton } from '../personal-market/favorite-controls'
 import { changePersonalMarket } from '../personal-market/store'
 
-// 在物品详情之间链式跳转时复用 30 秒聚合行情缓存（batchSize=100 匹配 Universalis /aggregated 上限，递归树尽量 1 次请求拉完）
-let sharedRelationsCache: HomeMarketListCache | undefined
-function getRelationsMarketCache(): HomeMarketListCache {
-  sharedRelationsCache ??= createHomeMarketListCache({ batchSize: 100 })
-  return sharedRelationsCache
-}
-
 /** Web controller: routing, acquisition and refresh policy stay outside the view. */
 export default function ItemDetail() {
   const params = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const [relationsRefreshTick, setRelationsRefreshTick] = createSignal(0)
-  const relationsCache = getRelationsMarketCache()
   const itemId = () => params.id ?? ''
   const queryScope = () => typeof searchParams.scope === 'string' ? searchParams.scope.trim() : ''
   const normalizedQueryScope = createMemo(() => {
@@ -88,6 +83,7 @@ export default function ItemDetail() {
   const itemSources = createMemo(() => getItemSources(numericItemId()))
   const itemRecipes = createMemo(() => getItemRecipes(numericItemId()))
   const itemUses = createMemo(() => getItemProductUses(numericItemId()))
+  const itemExtraUses = createMemo(() => getItemExtraUses(numericItemId()))
   const npcPrice = createMemo(() => getItemNpcShopPrice(numericItemId()))
   const scopedMarketStats = createMemo(() => {
     const data = marketMatched()?.[numericItemId()] ?? null
@@ -110,6 +106,31 @@ export default function ItemDetail() {
     if (explicit) return explicit
     return hqMarketMinPrice() !== null ? 'hq' : 'nq'
   })
+
+  // 顶层双 Tab 状态同步（?tab=craft，默认 market 不污染 URL；切换至无配方物品自动回落市场概览）
+  const hasRecipes = () => itemRecipes().length > 0
+  const activeMainTab = createMemo<ItemDetailMainTab>(() =>
+    hasRecipes() && searchParams.tab === 'craft' ? 'craft' : 'market',
+  )
+  const handleMainTabChange = (tab: ItemDetailMainTab) => {
+    setSearchParams({ tab: tab === 'craft' ? 'craft' : undefined })
+  }
+  createEffect(() => {
+    if (searchParams.tab === 'craft' && isItemsLoaded() && !hasRecipes()) {
+      setSearchParams({ tab: undefined }, { replace: true })
+    }
+  })
+
+  // 后台轻量计算合成成本树，为「合成分析」Tab 提供实时成本/省率徽标并在切换时秒开工作台
+  const craftingWorkbench = createCraftingWorkbench({
+    itemId: numericItemId,
+    scope: () => normalizedQueryScope() || undefined,
+    quality: effectiveRootQuality,
+    rootMarketPrice: () => ({ nq: nqMarketMinPrice(), hq: hqMarketMinPrice() }),
+    recipes: itemRecipes,
+    refreshTick: relationsRefreshTick,
+  })
+
   const backHref = () => {
     const rawBack = typeof searchParams.back === 'string' ? searchParams.back.trim() : ''
     if (rawBack.startsWith('/') && !rawBack.startsWith('//')) {
@@ -134,20 +155,25 @@ export default function ItemDetail() {
       onQualityChange={quality => setSearchParams({ quality })}
       npcPrice={npcPrice()}
       beforeStats={() => (
-        <ItemSourceChips itemId={numericItemId()} sources={itemSources()} marketMinPrice={nqMarketMinPrice()} />
-      )}
-      relationsSlot={() => (
-        <ItemCraftingRelations
+        <ItemSourceChips
           itemId={numericItemId()}
-          scope={normalizedQueryScope() || undefined}
-          quality={effectiveRootQuality()}
-          rootMarketPrice={{ nq: nqMarketMinPrice(), hq: hqMarketMinPrice() }}
+          sources={itemSources()}
           recipes={itemRecipes()}
           uses={itemUses()}
-          cache={relationsCache}
-          refreshTick={relationsRefreshTick()}
+          extraUses={itemExtraUses()}
+          marketMinPrice={nqMarketMinPrice()}
         />
       )}
+      craftTab={
+        hasRecipes()
+          ? {
+              activeTab: activeMainTab(),
+              onTabChange: handleMainTabChange,
+              badge: craftingWorkbench.tabBadge(),
+              render: () => <CraftingAnalysisCard state={craftingWorkbench} />,
+            }
+          : undefined
+      }
       market={{
         data: marketMatched() === undefined ? undefined : marketMatched()![numericItemId()] ?? null,
         loading: market.loading(), error: market.error(), retry: market.refetch,

@@ -95,13 +95,34 @@ export interface ItemRetainerSource {
   level: number
 }
 
+export interface ItemExtraEntry {
+  key: string
+  count?: number
+}
+
 export interface ItemSources {
   gilShop?: ItemGilShopSource
   exchanges?: readonly ItemExchangeSource[]
   /** 可作为奖励获取该物品的任务数量（对应 DB #source-quest） */
   questCount?: number
+  /** 采集点明细（截图/详细注入） */
   gathering?: readonly ItemGatheringSource[]
+  /** 是否可通过采矿/园艺采集获取（对应 market.json `ga` / DB #source-gathering） */
+  hasGathering?: boolean
+  /** 是否可通过捕鱼获取（对应 market.json `fi` / DB #source-fishing） */
+  hasFishing?: boolean
+  /** 雇员探险明细（截图/详细注入） */
   retainer?: ItemRetainerSource
+  /** 是否可通过雇员探险获取（对应 market.json `rt` / DB #source-retainer） */
+  hasRetainer?: boolean
+  /** 可通过理符获取（布尔标记 1 或理符数，对应 market.json `lv` / DB #source-leve） */
+  leveCount?: number
+  /** 是否可通过部队合建获取（对应 market.json `cc` / DB #source-company_craft） */
+  hasCompanyCraft?: boolean
+  /** 副本掉落（前向兼容预留，对应 DB #source-dungeon / #item-sources） */
+  dungeonCount?: number
+  /** 其他未来在 market.json `s` 中增量新增的来源类型 */
+  extra?: readonly ItemExtraEntry[]
 }
 
 /** profiles/market.json 中单条配方的紧凑元组编码 */
@@ -109,7 +130,7 @@ export type RawMarketProfileRecipe =
   | readonly [id: number, job: number, level: number, yieldCount: number, ingredients: readonly RecipeIngredient[]]
   | readonly [id: number, job: number, level: number, yieldCount: number, ingredients: readonly RecipeIngredient[], stars: number]
 
-/** profiles/market.json 中单条来源的紧凑编码 */
+/** profiles/market.json 中单条来源的紧凑编码（支持前向扩展未知来源键） */
 export interface RawMarketProfileSource {
   /** 金币商店：纯数字为无限制最低价，[price, 1] 表示全部商店均有限制 */
   g?: number | readonly [price: number, restricted: number]
@@ -117,7 +138,23 @@ export interface RawMarketProfileSource {
   e?: readonly (readonly [currency: number | string, cost: number] | readonly [currency: number | string, cost: number, receive: number])[]
   /** 任务奖励数量 */
   q?: number
+  /** 采集标记/数量 */
+  ga?: number | boolean
+  /** 捕鱼标记/数量 */
+  fi?: number | boolean
+  /** 雇员探险标记/数量 */
+  rt?: number | boolean
+  /** 理符标记/数量 */
+  lv?: number | boolean
+  /** 部队合建标记/数量 */
+  cc?: number | boolean
+  /** 副本掉落标记/数量（预留） */
+  d?: number | boolean
+  [key: string]: unknown
 }
+
+/** profiles/market.json 中可选的额外用途字典（如未来新增理符提交/任务提交等） */
+export type RawMarketProfileUses = Record<string, unknown>
 
 export interface MergedRecipeIngredient {
   itemId: number
@@ -404,19 +441,30 @@ function decodeExchangeTuple(
   return null
 }
 
+function decodeFlagOrCount(raw: unknown): number | undefined {
+  if (raw === true) return 1
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw
+  if (Array.isArray(raw) && raw.length > 0) return raw.length
+  return undefined
+}
+
+const KNOWN_RAW_SOURCE_KEYS = new Set(['g', 'e', 'q', 'ga', 'fi', 'rt', 'lv', 'cc', 'd'])
+
 /**
- * 从扩展版 profiles/market.json 解码配方与来源映射。
- * 兼容旧版 payload（无 `r`/`s` 字段时返回 `hasData: false`）。
+ * 从扩展版 profiles/market.json 解码配方、来源与额外用途映射。
+ * 兼容旧版 payload（无 `r`/`s`/`u` 字段时返回 `hasData: false`），并前向兼容未来增量来源/用途键。
  */
 export function decodeMarketProfileRelations(
-  payload: Record<string, { r?: readonly RawMarketProfileRecipe[]; s?: RawMarketProfileSource }>,
+  payload: Record<string, { r?: readonly RawMarketProfileRecipe[]; s?: RawMarketProfileSource; u?: RawMarketProfileUses }>,
 ): {
   recipesByResult: Map<number, readonly CompactRecipe[]>
   sourcesByItem: Map<number, ItemSources>
+  extraUsesByItem: Map<number, readonly ItemExtraEntry[]>
   hasData: boolean
 } {
   const recipesByResult = new Map<number, readonly CompactRecipe[]>()
   const sourcesByItem = new Map<number, ItemSources>()
+  const extraUsesByItem = new Map<number, readonly ItemExtraEntry[]>()
   let hasData = false
 
   for (const [idStr, entry] of Object.entries(payload)) {
@@ -468,21 +516,62 @@ export function decodeMarketProfileRelations(
         if (exchanges.length > 0) decodedSrc.exchanges = exchanges
       }
 
-      if (typeof rawSrc.q === 'number' && Number.isFinite(rawSrc.q) && rawSrc.q > 0) {
-        decodedSrc.questCount = rawSrc.q
-      }
+      const questCount = decodeFlagOrCount(rawSrc.q)
+      if (questCount !== undefined) decodedSrc.questCount = questCount
+      if (decodeFlagOrCount(rawSrc.ga) !== undefined) decodedSrc.hasGathering = true
+      if (decodeFlagOrCount(rawSrc.fi) !== undefined) decodedSrc.hasFishing = true
+      if (decodeFlagOrCount(rawSrc.rt) !== undefined) decodedSrc.hasRetainer = true
+      const leveCount = decodeFlagOrCount(rawSrc.lv)
+      if (leveCount !== undefined) decodedSrc.leveCount = leveCount
+      if (decodeFlagOrCount(rawSrc.cc) !== undefined) decodedSrc.hasCompanyCraft = true
+      const dungeonCount = decodeFlagOrCount(rawSrc.d)
+      if (dungeonCount !== undefined) decodedSrc.dungeonCount = dungeonCount
 
-      if (decodedSrc.gilShop || decodedSrc.exchanges || decodedSrc.questCount) {
+      const extraSources: ItemExtraEntry[] = []
+      for (const [k, rawVal] of Object.entries(rawSrc)) {
+        if (KNOWN_RAW_SOURCE_KEYS.has(k)) continue
+        const cnt = decodeFlagOrCount(rawVal)
+        if (cnt !== undefined) {
+          extraSources.push(cnt > 1 ? { key: k, count: cnt } : { key: k })
+        }
+      }
+      if (extraSources.length > 0) decodedSrc.extra = extraSources
+
+      if (
+        decodedSrc.gilShop ||
+        decodedSrc.exchanges ||
+        decodedSrc.questCount ||
+        decodedSrc.hasGathering ||
+        decodedSrc.hasFishing ||
+        decodedSrc.hasRetainer ||
+        decodedSrc.leveCount ||
+        decodedSrc.hasCompanyCraft ||
+        decodedSrc.dungeonCount ||
+        decodedSrc.extra
+      ) {
         sourcesByItem.set(itemId, decodedSrc)
       }
     }
+
+    if (entry.u && typeof entry.u === 'object') {
+      hasData = true
+      const extras: ItemExtraEntry[] = []
+      for (const [k, rawVal] of Object.entries(entry.u)) {
+        const cnt = decodeFlagOrCount(rawVal)
+        if (cnt !== undefined) {
+          extras.push(cnt > 1 ? { key: k, count: cnt } : { key: k })
+        }
+      }
+      if (extras.length > 0) extraUsesByItem.set(itemId, extras)
+    }
   }
 
-  return { recipesByResult, sourcesByItem, hasData }
+  return { recipesByResult, sourcesByItem, extraUsesByItem, hasData }
 }
 
 let activeRecipesByResult: Map<number, readonly CompactRecipe[]> = new Map()
 let activeSourcesByItem: Map<number, ItemSources> = new Map()
+let activeExtraUsesByItem: Map<number, readonly ItemExtraEntry[]> = new Map()
 let activeUsesByIngredient: Map<number, readonly RecipeProductUse[]> | null = null
 const [relationsRevision, setRelationsRevision] = createSignal(0)
 
@@ -497,10 +586,16 @@ function getActiveUsesIndex(): Map<number, readonly RecipeProductUse[]> {
 export function setItemRelationsData(
   recipes: Record<string, readonly CompactRecipe[]>,
   sources: Record<string, ItemSources>,
+  extraUses: Record<string, readonly ItemExtraEntry[]> = {},
 ): void {
   const index = buildItemRelationsIndex(recipes, sources)
   activeRecipesByResult = index.recipesByResult
   activeSourcesByItem = index.sourcesByItem
+  activeExtraUsesByItem = new Map(
+    Object.entries(extraUses)
+      .map(([k, v]) => [Number(k), v] as const)
+      .filter(([id, v]) => Number.isSafeInteger(id) && id > 0 && v.length > 0),
+  )
   activeUsesByIngredient = index.usesByIngredient
   setRelationsRevision((v) => v + 1)
 }
@@ -509,9 +604,11 @@ export function setItemRelationsData(
 export function setItemRelationsMaps(
   recipesByResult: Map<number, readonly CompactRecipe[]>,
   sourcesByItem: Map<number, ItemSources>,
+  extraUsesByItem: Map<number, readonly ItemExtraEntry[]> = new Map(),
 ): void {
   activeRecipesByResult = recipesByResult
   activeSourcesByItem = sourcesByItem
+  activeExtraUsesByItem = extraUsesByItem
   activeUsesByIngredient = null
   setRelationsRevision((v) => v + 1)
 }
@@ -524,6 +621,11 @@ export function getItemRecipes(itemId: number): readonly CompactRecipe[] {
 export function getItemProductUses(itemId: number): readonly RecipeProductUse[] {
   relationsRevision()
   return getActiveUsesIndex().get(itemId) ?? []
+}
+
+export function getItemExtraUses(itemId: number): readonly ItemExtraEntry[] {
+  relationsRevision()
+  return activeExtraUsesByItem.get(itemId) ?? []
 }
 
 export function getItemSources(itemId: number): ItemSources | null {

@@ -723,7 +723,7 @@ describe('crafting-tree engine', () => {
     }
   })
 
-  test('merges recipes and uses into unified tabs, unifies craft toggle position, and removes standalone steps tab', () => {
+  test('uses top-level market/craft tabs, symmetric single-row source/use DB tag clouds, fixed craft toggle, and wide two-column layout', () => {
     const relationsSrc = readFileSync(
       new URL('../packages/ui/src/item-report/item-relations.tsx', import.meta.url),
       'utf-8',
@@ -736,15 +736,55 @@ describe('crafting-tree engine', () => {
       new URL('../packages/ui/src/item-report/crafting-recipe-picker.tsx', import.meta.url),
       'utf-8',
     )
+    const sourceChipsSrc = readFileSync(
+      new URL('../packages/ui/src/item-report/source-chips.tsx', import.meta.url),
+      'utf-8',
+    )
+    const viewSrc = readFileSync(
+      new URL('../packages/ui/src/item-report/view.tsx', import.meta.url),
+      'utf-8',
+    )
+    const detailSrc = readFileSync(
+      new URL('../packages/ui/src/pages/item-detail.tsx', import.meta.url),
+      'utf-8',
+    )
 
-    // 1. 「制作配方」与「可用于合成」合并为同一张全宽卡片双 Tab，单侧时不渲染冗余 Tab，且无旧版双栏/全宽跳变
-    expect(relationsSrc).toContain("data-relation-mode={hasBoth() ? 'tabs' : hasRecipes() ? 'recipes-only' : 'uses-only'}")
-    expect(relationsSrc).toContain('data-relation-tab="recipes"')
-    expect(relationsSrc).toContain('data-relation-tab="uses"')
+    // 1. 物品详情页唯二顶层主 Tab：市场概览 | 合成分析（有配方才显示，无配方隐藏 Tab 栏，URL 支持 ?tab=craft）
+    expect(viewSrc).toContain('data-item-main-tabs')
+    expect(viewSrc).toContain('data-main-tab="market"')
+    expect(viewSrc).toContain('data-main-tab="craft"')
+    expect(viewSrc).toContain('data-craft-tab-badge')
+    expect(viewSrc).toContain('市场概览')
+    expect(viewSrc).toContain('合成分析')
+    // 市场概览保留挂单与成交历史，不拆第三个顶层 Tab
+    expect(viewSrc).toContain('当前挂单')
+    expect(viewSrc).toContain('成交历史')
+    expect(detailSrc).toContain("searchParams.tab === 'craft'")
+    expect(detailSrc).toContain("tab: tab === 'craft' ? 'craft' : undefined")
+    expect(detailSrc).toContain('hasRecipes()')
+
+    // 2. 旧版「可用于合成」大卡片彻底移除，收归为顶部对称单行「来源 / 用途」标签云（全部直跳 DB）
+    expect(relationsSrc).not.toContain('CompactRelationRow')
+    expect(relationsSrc).not.toContain('可用于合成')
     expect(relationsSrc).not.toContain('manualFullWidth')
-    expect(relationsSrc).not.toContain('md:grid-cols-2')
+    expect(sourceChipsSrc).toContain('data-meta-row="sources"')
+    expect(sourceChipsSrc).toContain('data-meta-row="uses"')
+    expect(sourceChipsSrc).toContain('data-meta-more={props.kind}')
+    expect(sourceChipsSrc).toContain('data-meta-popover={props.kind}')
+    expect(sourceChipsSrc).toContain('source-shop_gil')
+    expect(sourceChipsSrc).toContain('source-shop_exchange')
+    expect(sourceChipsSrc).toContain('source-quest')
+    expect(sourceChipsSrc).toContain('source-gathering')
+    expect(sourceChipsSrc).toContain('source-fishing')
+    expect(sourceChipsSrc).toContain('source-retainer')
+    expect(sourceChipsSrc).toContain('source-company_craft')
+    expect(sourceChipsSrc).toContain('source-leve')
+    expect(sourceChipsSrc).toContain('source-recipe')
+    expect(sourceChipsSrc).toContain('buildDbItemHref')
+    expect(sourceChipsSrc).toContain('flex-nowrap')
+    expect(sourceChipsSrc).toContain('target="_blank"')
 
-    // 2. 统一固定位置「展开自搓 / 收起直购」胶囊，不再有分裂的旧版双按钮
+    // 3. 统一固定位置「展开自搓 / 收起直购」胶囊，不再有分裂的旧版双按钮
     expect(panelSrc).toContain('data-craft-mode-toggle={row.itemId}')
     expect(panelSrc).toContain('const renderCraftModeToggle = (mobile: boolean) =>')
     expect(panelSrc.match(/\{renderCraftModeToggle\(false\)\}/g)?.length).toBe(1)
@@ -752,7 +792,7 @@ describe('crafting-tree engine', () => {
     expect(panelSrc).not.toContain('data-collapse-buy')
     expect(panelSrc).not.toContain('data-expand-craft-hint')
 
-    // 3. 宽屏（>=1280px）左成本树 + 右采购清单零套娃直排；窄屏干净双 Tab，彻底移除独立「制作工序」Tab
+    // 4. 宽屏（>=1280px）左成本树 + 右采购清单零套娃直排；窄屏干净双 Tab，彻底移除独立「制作工序」Tab
     expect(pickerSrc).toContain('export function useIsWideDesktop')
     expect(pickerSrc).toContain('(min-width: 1280px)')
     expect(panelSrc).toContain('data-crafting-split="wide"')
