@@ -710,6 +710,10 @@ describe('crafting-tree engine', () => {
     expect(panelSrc).toContain('NON_HQ_HATCH_BG')
     expect(panelSrc).toContain("import { CopyButton } from '../copy-button'")
     expect(scopePickerSrc).toContain('isUnifiedWorldId')
+    expect(scopePickerSrc).toContain('min-[340px]:grid-cols-3')
+    expect(scopePickerSrc).toContain('data-single-world-grid')
+    expect(scopePickerSrc).toContain('data-single-world-card')
+    expect(scopePickerSrc).not.toContain('<DcBadge')
 
     // CopyButton 绝不嵌套在 <A> 内
     const linkMatches = [...panelSrc.matchAll(/<A\b[\s\S]*?<\/A>/g)]

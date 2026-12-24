@@ -10,12 +10,29 @@ import {
   type CrossWorldPurchaseAnalysis,
 } from '@xiv-market/shared'
 import { formatGil } from '../format'
-import { DcBadge } from '../world-badge'
 
 function formatDelta(delta: number | null, isSameAsAll: boolean): string | null {
   if (isSameAsAll) return '同最低'
   if (delta === null || !Number.isFinite(delta) || delta <= 0) return null
   return `+${formatGil(delta)}`
+}
+
+/** 单服小卡片紧凑主价：百万以内保持千分位精确展示，百万以上自动缩写防挤压 */
+function formatCardPrice(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '—'
+  if (value >= 10_000_000) return `${(value / 1_000_000).toFixed(1)}M`
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`
+  return formatGil(value)
+}
+
+/** 单服小卡片紧凑差价（如 +680 / +16.8k / +109k / +1.2M） */
+function formatCompactDelta(delta: number | null, isSameAsAll: boolean): string | null {
+  if (isSameAsAll) return '同最低'
+  if (delta === null || !Number.isFinite(delta) || delta <= 0) return null
+  if (delta >= 1_000_000) return `+${(delta / 1_000_000).toFixed(1)}M`
+  if (delta >= 100_000) return `+${Math.round(delta / 1_000)}k`
+  if (delta >= 1_000) return `+${(delta / 1_000).toFixed(1).replace(/\.0$/, '')}k`
+  return `+${Math.round(delta)}`
 }
 
 function isScopeSelected(current: CraftingPurchaseScope, plan: CrossWorldPlanSummary): boolean {
@@ -71,13 +88,11 @@ function PurchaseScopeContent(props: {
     })
   })
 
-  const rowPad = () => (props.touchFriendly ? 'min-h-12 px-4 py-2.5' : 'px-3 py-2')
+  const rowPad = () => (props.touchFriendly ? 'px-3.5 py-1.5' : 'px-3 py-1.5')
 
-  const renderPlanRow = (plan: CrossWorldPlanSummary, title: string, subtitle?: string, showDc?: boolean) => {
+  const renderStrategyRow = (plan: CrossWorldPlanSummary, title: string, subtitle?: string) => {
     const selected = () => isScopeSelected(props.scope, plan)
     const deltaLabel = () => formatDelta(plan.deltaFromAll, plan.isSameAsAll)
-    const singleWid = () => (plan.kind === 'world' ? plan.worldIds[0] : undefined)
-    const dc = () => (showDc && singleWid() != null ? dcNameOf(singleWid()!) : null)
 
     return (
       <ButtonPrimitive
@@ -94,9 +109,6 @@ function PurchaseScopeContent(props: {
       >
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-1.5">
-            <Show when={dc()}>
-              {(dcName) => <DcBadge dcName={dcName()} class="size-3.5 shrink-0 border-transparent text-[9px]" />}
-            </Show>
             <span class="truncate text-xs font-medium text-foreground">{title}</span>
             <Show when={plan.missingCount > 0}>
               <span class="shrink-0 rounded border border-amber-200/90 bg-amber-50/90 px-1 py-px text-[10px] font-medium tabular-nums text-amber-800">
@@ -105,13 +117,13 @@ function PurchaseScopeContent(props: {
             </Show>
           </div>
           <Show when={subtitle}>
-            <div class="mt-0.5 truncate text-[11px] text-muted-foreground">{subtitle}</div>
+            <div class="mt-0.5 truncate text-[11px] leading-tight text-muted-foreground">{subtitle}</div>
           </Show>
         </div>
 
         <div class="flex shrink-0 items-center gap-2 tabular-nums">
           <div class="flex flex-col items-end">
-            <span class="text-xs font-medium text-foreground">
+            <span class="text-xs leading-tight font-medium text-foreground">
               {props.ready
                 ? (plan.coveredCount > 0 ? formatGil(plan.totalCost) : '—')
                 : '…'}
@@ -120,11 +132,11 @@ function PurchaseScopeContent(props: {
               </Show>
             </span>
             <Show when={props.ready && plan.kind === 'all'}>
-              <span class="text-[10px] font-medium text-emerald-700">最低</span>
+              <span class="text-[10px] leading-tight font-medium text-emerald-700">最低</span>
             </Show>
             <Show when={props.ready && plan.kind !== 'all' && plan.missingCount <= props.analysis.all.missingCount && deltaLabel()}>
               {(label) => (
-                <span class={'text-[10px] ' + (plan.isSameAsAll ? 'font-medium text-emerald-700' : 'text-muted-foreground')}>
+                <span class={'text-[10px] leading-tight ' + (plan.isSameAsAll ? 'font-medium text-emerald-700' : 'text-muted-foreground')}>
                   {label()}
                 </span>
               )}
@@ -143,6 +155,75 @@ function PurchaseScopeContent(props: {
     )
   }
 
+  const renderSingleWorldCard = (plan: CrossWorldPlanSummary) => {
+    const wid = plan.worldIds[0]!
+    const name = () => worldNameOf(wid)
+    const dc = () => dcNameOf(wid)
+    const selected = () => isScopeSelected(props.scope, plan)
+    const hasMissing = () => plan.missingCount > 0
+    const compactDelta = () =>
+      plan.missingCount <= props.analysis.all.missingCount
+        ? formatCompactDelta(plan.deltaFromAll, plan.isSameAsAll)
+        : null
+    const exactTitle = () => {
+      const worldPart = dc() ? `${dc()} · ${name()}` : name()
+      if (!props.ready) return worldPart
+      const pricePart = plan.coveredCount > 0 ? `约 ${formatGil(plan.totalCost)}${hasMissing() ? '+' : ''} Gil` : '无报价'
+      const extraPart = hasMissing()
+        ? `缺 ${plan.missingCount} 项`
+        : formatDelta(plan.deltaFromAll, plan.isSameAsAll) ?? ''
+      return [worldPart, pricePart, extraPart].filter(Boolean).join(' · ')
+    }
+
+    return (
+      <ButtonPrimitive
+        type="button"
+        data-purchase-option={plan.id}
+        data-single-world-card={wid}
+        data-missing={hasMissing() ? 'true' : 'false'}
+        aria-pressed={selected()}
+        aria-label={exactTitle()}
+        title={exactTitle()}
+        onClick={() => props.onSelect(toPurchaseScope(plan))}
+        class={
+          'flex min-w-0 cursor-pointer flex-col justify-between rounded-lg border px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ' +
+          (selected()
+            ? 'border-foreground/55 bg-accent/85 text-foreground shadow-2xs ring-1 ring-foreground/20'
+            : hasMissing()
+              ? 'border-border/60 bg-muted/30 text-muted-foreground hover:border-amber-300/80 hover:bg-amber-50/35'
+              : 'border-border/80 bg-background text-foreground hover:border-foreground/30 hover:bg-accent/45')
+        }
+      >
+        <div class="flex min-w-0 items-center justify-between gap-1">
+          <span class={'truncate text-[11px] leading-tight font-medium ' + (hasMissing() && !selected() ? 'text-muted-foreground' : 'text-foreground')}>
+            {name()}
+          </span>
+          <Show when={hasMissing()}>
+            <span class="shrink-0 rounded bg-amber-100/85 px-1 py-px text-[9px] leading-none font-medium tabular-nums text-amber-800">
+              缺{plan.missingCount}
+            </span>
+          </Show>
+        </div>
+
+        <div class="mt-1 flex min-w-0 items-baseline justify-between gap-1 tabular-nums">
+          <span class={'truncate text-[11px] leading-none font-semibold ' + (hasMissing() && !selected() ? 'text-muted-foreground/85' : 'text-foreground')}>
+            {props.ready
+              ? (plan.coveredCount > 0 ? formatCardPrice(plan.totalCost) : '—')
+              : '…'}
+            <Show when={props.ready && hasMissing() && plan.coveredCount > 0}>+</Show>
+          </span>
+          <Show when={props.ready && compactDelta()}>
+            {(label) => (
+              <span class={'shrink-0 text-[10px] leading-none ' + (plan.isSameAsAll ? 'font-medium text-emerald-700' : 'text-muted-foreground')}>
+                {label()}
+              </span>
+            )}
+          </Show>
+        </div>
+      </ButtonPrimitive>
+    )
+  }
+
   return (
     <div class="flex min-h-0 flex-1 flex-col">
       {/* 跨服策略对比 */}
@@ -150,7 +231,7 @@ function PurchaseScopeContent(props: {
         跨服策略对比
       </div>
       <div class="divide-y divide-border/60">
-        {renderPlanRow(
+        {renderStrategyRow(
           props.analysis.all,
           `${props.baseScopeLabel}最低（不限跨服）`,
           props.analysis.all.usedWorldIds.length > 1
@@ -166,13 +247,13 @@ function PurchaseScopeContent(props: {
                 ? '单服买齐最优 (1 服)'
                 : `最多 ${plan.maxWorlds} 服`
             const worldsText = () => plan.usedWorldIds.map(worldNameOf).join(' + ')
-            return renderPlanRow(plan, label(), worldsText())
+            return renderStrategyRow(plan, label(), worldsText())
           }}
         </For>
       </div>
 
-      {/* 指定单服买齐 */}
-      <div class="flex items-center justify-between gap-2 border-y border-border/70 bg-muted/30 px-3 py-1.5">
+      {/* 指定单服买齐（紧凑 3 列卡片网格） */}
+      <div class="flex items-center justify-between gap-2 border-y border-border/70 bg-muted/30 px-3 py-1">
         <span class="shrink-0 text-[10px] font-medium text-muted-foreground">
           指定单服买齐 ({props.analysis.singleWorlds.length})
         </span>
@@ -186,7 +267,13 @@ function PurchaseScopeContent(props: {
         />
       </div>
 
-      <div class={props.touchFriendly ? 'flex-1 overflow-y-auto pb-[max(0.75rem,env(safe-area-inset-bottom))]' : 'max-h-60 overflow-y-auto'}>
+      <div
+        class={
+          props.touchFriendly
+            ? 'min-h-0 flex-1 overflow-y-auto px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]'
+            : 'min-h-0 max-h-64 flex-1 overflow-y-auto p-2'
+        }
+      >
         <Show
           when={filteredSingleWorlds().length > 0}
           fallback={
@@ -195,12 +282,12 @@ function PurchaseScopeContent(props: {
             </div>
           }
         >
-          <div class="divide-y divide-border/50">
+          <div
+            data-single-world-grid
+            class="grid grid-cols-2 gap-1.5 min-[340px]:grid-cols-3"
+          >
             <For each={filteredSingleWorlds()}>
-              {(plan) => {
-                const wid = plan.worldIds[0]!
-                return renderPlanRow(plan, worldNameOf(wid), undefined, true)
-              }}
+              {(plan) => renderSingleWorldCard(plan)}
             </For>
           </div>
         </Show>
@@ -223,7 +310,7 @@ export interface PurchaseScopePickerProps {
 
 /**
  * 采购范围与跨服方案一体化下拉对比选择器：
- * - 桌面端：Kobalte Popover（分组对比 + 服务器搜索）
+ * - 桌面端：Kobalte Popover（分组对比 + 3 列紧凑单服网格 + 搜索）
  * - 移动端：Kobalte Dialog 底部抽屉（Bottom Sheet）
  */
 export function PurchaseScopePicker(props: PurchaseScopePickerProps) {
@@ -317,10 +404,10 @@ export function PurchaseScopePicker(props: PurchaseScopePickerProps) {
           <Popover.Portal>
             <Popover.Content
               data-purchase-scope-panel
-              class="z-50 flex max-h-[min(32rem,calc(100vh-4rem))] w-[min(23rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-md outline-none"
+              class="z-50 flex max-h-[min(34rem,calc(var(--kb-popper-content-available-height,100vh)-1rem))] w-[min(25.5rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-md outline-none"
               onClick={(e: MouseEvent) => e.stopPropagation()}
             >
-              <div class="flex items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-2">
+              <div class="flex items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-1.5">
                 <div class="min-w-0">
                   <Popover.Title class="text-xs font-semibold text-foreground">
                     采购范围与跨服方案
@@ -366,16 +453,16 @@ export function PurchaseScopePicker(props: PurchaseScopePickerProps) {
               class="pointer-events-auto flex max-h-[82dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-border bg-card text-card-foreground shadow-lg outline-none"
               onClick={(e: MouseEvent) => e.stopPropagation()}
             >
-              <div class="flex justify-center pt-2.5 pb-1" aria-hidden="true">
+              <div class="flex justify-center pt-2 pb-0.5" aria-hidden="true">
                 <span class="h-1 w-9 rounded-full bg-muted-foreground/25" />
               </div>
-              <div class="flex items-center justify-between gap-2 border-b border-border px-4 pt-1 pb-2.5">
+              <div class="flex items-center justify-between gap-2 border-b border-border px-3.5 pt-0.5 pb-2">
                 <div class="min-w-0">
                   <Dialog.Title class="text-sm font-semibold text-foreground">
                     采购范围与跨服方案
                   </Dialog.Title>
                   <Dialog.Description class="text-[11px] text-muted-foreground">
-                    基于已加载的 {props.candidateWorldCount} 服实时挂单对比，零额外请求
+                    基于已加载的 {props.candidateWorldCount} 服挂单对比，零额外请求
                   </Dialog.Description>
                 </div>
                 <Dialog.CloseButton
