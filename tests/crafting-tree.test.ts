@@ -722,4 +722,50 @@ describe('crafting-tree engine', () => {
       expect(match[0]).not.toContain('<CopyButton')
     }
   })
+
+  test('merges recipes and uses into unified tabs, unifies craft toggle position, and removes standalone steps tab', () => {
+    const relationsSrc = readFileSync(
+      new URL('../packages/ui/src/item-report/item-relations.tsx', import.meta.url),
+      'utf-8',
+    )
+    const panelSrc = readFileSync(
+      new URL('../packages/ui/src/item-report/crafting-tree-panel.tsx', import.meta.url),
+      'utf-8',
+    )
+    const pickerSrc = readFileSync(
+      new URL('../packages/ui/src/item-report/crafting-recipe-picker.tsx', import.meta.url),
+      'utf-8',
+    )
+
+    // 1. 「制作配方」与「可用于合成」合并为同一张全宽卡片双 Tab，单侧时不渲染冗余 Tab，且无旧版双栏/全宽跳变
+    expect(relationsSrc).toContain("data-relation-mode={hasBoth() ? 'tabs' : hasRecipes() ? 'recipes-only' : 'uses-only'}")
+    expect(relationsSrc).toContain('data-relation-tab="recipes"')
+    expect(relationsSrc).toContain('data-relation-tab="uses"')
+    expect(relationsSrc).not.toContain('manualFullWidth')
+    expect(relationsSrc).not.toContain('md:grid-cols-2')
+
+    // 2. 统一固定位置「展开自搓 / 收起直购」胶囊，不再有分裂的旧版双按钮
+    expect(panelSrc).toContain('data-craft-mode-toggle={row.itemId}')
+    expect(panelSrc).toContain('const renderCraftModeToggle = (mobile: boolean) =>')
+    expect(panelSrc.match(/\{renderCraftModeToggle\(false\)\}/g)?.length).toBe(1)
+    expect(panelSrc.match(/\{renderCraftModeToggle\(true\)\}/g)?.length).toBe(2)
+    expect(panelSrc).not.toContain('data-collapse-buy')
+    expect(panelSrc).not.toContain('data-expand-craft-hint')
+
+    // 3. 宽屏（>=1280px）左成本树 + 右采购清单零套娃直排；窄屏干净双 Tab，彻底移除独立「制作工序」Tab
+    expect(pickerSrc).toContain('export function useIsWideDesktop')
+    expect(pickerSrc).toContain('(min-width: 1280px)')
+    expect(panelSrc).toContain('data-crafting-split="wide"')
+    expect(panelSrc).toContain('data-crafting-split="single"')
+    expect(panelSrc).toContain('data-crafting-pane="tree"')
+    expect(panelSrc).toContain('data-crafting-pane="shopping"')
+    expect(panelSrc).toContain("export type CraftingPanelTab = 'tree' | 'shopping'")
+    expect(panelSrc).toContain('grid w-full grid-cols-2')
+    expect(panelSrc).not.toContain('grid-cols-3')
+    expect(panelSrc).not.toContain('value="steps"')
+    expect(panelSrc).not.toContain('制作工序')
+    // 制作步骤信息融合进成本树展开节点与摘要条
+    expect(panelSrc).toContain('data-crafting-step-total')
+    expect(panelSrc).toContain('data-craft-step-count={row.itemId}')
+  })
 })

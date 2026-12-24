@@ -37,6 +37,27 @@ export function useIsMobile(): () => boolean {
   return isMobile
 }
 
+/** 宽屏双列断点信号：与 Tailwind `xl` (>= 1280px) 严格对齐 */
+export function useIsWideDesktop(): () => boolean {
+  const query = '(min-width: 1280px)'
+  const [isWide, setIsWide] = createSignal(
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(query).matches
+      : false,
+  )
+
+  onMount(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mql = window.matchMedia(query)
+    setIsWide(mql.matches)
+    const handler = (e: MediaQueryListEvent) => setIsWide(e.matches)
+    mql.addEventListener('change', handler)
+    onCleanup(() => mql.removeEventListener('change', handler))
+  })
+
+  return isWide
+}
+
 /**
  * 提取多条配方之间「真正差异化」的非水晶材料（隐藏所有配方都完全相同的公共材料，如幻象棱晶的「纯净棱晶 ×1」），
  * 让用户一眼看出各候选配方到底差在哪里。

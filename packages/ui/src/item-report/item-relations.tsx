@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, on, Show } from 'solid-js'
 import { A } from '@solidjs/router'
 import { Root as ButtonPrimitive } from '@kobalte/core/button'
+import { Tabs as TabsPrimitive } from '@kobalte/core/tabs'
 import {
   buildCraftingGraph,
   collectCraftingPrefetchIds,
@@ -35,7 +36,8 @@ import { createMarketListCache } from '../market-list-cache'
 import { Skeleton } from '../skeleton'
 import { useErrorToast } from '../use-error-toast'
 import { DcBadge } from '../world-badge'
-import { CraftingTreePanel, type CraftingPanelTab } from './crafting-tree-panel'
+import { CraftingTreePanel, RootRecipeJobSelector } from './crafting-tree-panel'
+import { useIsMobile } from './crafting-recipe-picker'
 import { formatGil, formatTime } from './format'
 import { ItemSourceChips, type ItemSourceChipsProps } from './source-chips'
 
@@ -97,8 +99,6 @@ function CompactRelationRow(props: {
   qtyLabel: string
   mobileQtyPrefix?: string
   qtyTitle?: string
-  /** 两侧并排（md:grid-cols-2）时在窄 md 断点隐藏服名以保护名称列 */
-  compactSplit?: boolean
   data?: AggregatedItemData
   loading?: boolean
 }) {
@@ -211,12 +211,7 @@ function CompactRelationRow(props: {
               >
                 <Show when={entry().worldName}>
                   {(world) => (
-                    <span
-                      class={
-                        'max-w-12 truncate text-[10px] font-normal leading-tight text-muted-foreground/75 ' +
-                        (props.compactSplit ? 'md:hidden lg:inline' : '')
-                      }
-                    >
+                    <span class="max-w-16 truncate text-[10px] font-normal leading-tight text-muted-foreground/75">
                       {world()}
                     </span>
                   )}
@@ -317,16 +312,18 @@ export interface ItemCraftingRelationsProps {
   refreshTick?: number
 }
 
-const USES_PAGE_SIZE = 5
+const USES_PAGE_SIZE = 10
+
+type RelationCardTab = 'recipes' | 'uses'
 
 /**
- * 物品制作配方（深度递归 + 多配方成本树、采购清单、制作工序）与下游「可用于合成」关联卡片。
- * - 默认有双侧数据时保持桌面端双栏紧凑布局；
- * - 展开任意子节点或切换「采购清单 / 制作工序」Tab 时平滑展开为全宽模式，释放完整空间。
+ * 物品制作配方（深度递归成本树、采购清单、制作工序）与下游「可用于合成」统一全宽卡片：
+ * - 同时拥有「制作配方」与「可用于合成」时合并为同一张全宽卡片顶部双 Tab（默认激活「制作配方」）；
+ * - 仅有其一时保持干净的单标题卡片头，不显示多余的单 Tab 栏。
  */
 export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
-  const [activeTab, setActiveTab] = createSignal<CraftingPanelTab>('tree')
-  const [manualFullWidth, setManualFullWidth] = createSignal<boolean | null>(null)
+  const isMobile = useIsMobile()
+  const [cardTab, setCardTab] = createSignal<RelationCardTab>('recipes')
   // 计价口径/偏好（默认不计入水晶、含 NPC 商店价、全范围采购），与节点手动覆写彻底解耦
   const [includeCrystals, setIncludeCrystals] = createSignal(false)
   const [includeNpcShop, setIncludeNpcShop] = createSignal(true)
@@ -341,8 +338,7 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
 
   createEffect(() => {
     props.itemId
-    setActiveTab('tree')
-    setManualFullWidth(null)
+    setCardTab('recipes')
     setPurchaseScope({ kind: 'all' })
     setOverrides(new Map())
     setProductQuery('')
@@ -357,12 +353,9 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
   const hasRecipes = () => props.recipes.length > 0
   const hasUses = () => props.uses.length > 0
   const hasBoth = () => hasRecipes() && hasUses()
-
-  const handleTabChange = (tab: CraftingPanelTab) => {
-    setActiveTab(tab)
-    if (tab !== 'tree' && hasBoth()) {
-      setManualFullWidth(true)
-    }
+  const activeCardTab = (): RelationCardTab => {
+    if (hasBoth()) return cardTab()
+    return hasRecipes() ? 'recipes' : 'uses'
   }
 
   const updateOverride = (itemId: number, patch: Partial<CraftingNodeOverride>) => {
@@ -517,14 +510,7 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
     )
   }
 
-  const hasExpandedChildNodes = createMemo(() => (craftingResult()?.craftingSteps.length ?? 0) > 1)
-  const isFullWidth = () =>
-    !hasUses() ||
-    activeTab() !== 'tree' ||
-    (manualFullWidth() !== null ? manualFullWidth()! : hasExpandedChildNodes())
-  const isCompactDesktop = () => hasBoth() && !isFullWidth()
-
-  // 下游「可用于合成」筛选与分页
+  // 下游「可用于合成」筛选与分页（仅当「可用于合成」激活时按页请求行情）
   const filteredUses = createMemo(() => {
     const q = productQuery().trim().toLowerCase()
     if (!q) return props.uses
@@ -552,15 +538,15 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
   const usesMarket = createMarketListAggregates(
     props.cache,
     pageUseIds,
-    () => pageUses().length > 0,
+    () => activeCardTab() === 'uses' && pageUses().length > 0,
   )
 
   useErrorToast(treeQuery.error, () => Boolean(treePrefetchIds()?.length) && treeMarketData() !== undefined, refetchTreeMarket)
-  useErrorToast(usesMarket.error, () => pageUses().length > 0 && usesMarket.data() !== undefined, usesMarket.refetch)
+  useErrorToast(usesMarket.error, () => activeCardTab() === 'uses' && pageUses().length > 0 && usesMarket.data() !== undefined, usesMarket.refetch)
 
   createEffect(on(() => props.refreshTick, () => {
     if (treePrefetchIds()?.length) refetchTreeMarket()
-    if (pageUses().length > 0) usesMarket.refetch()
+    if (activeCardTab() === 'uses' && pageUses().length > 0) usesMarket.refetch()
   }, { defer: true }))
 
   const usesSpacerRows = createMemo(() => {
@@ -570,158 +556,183 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
   })
 
   const LIST_GRID_CLASS = 'space-y-0.5 sm:grid sm:grid-cols-[auto_minmax(0,1fr)_auto_auto_auto] sm:gap-x-2.5 xl:gap-x-3 sm:gap-y-0.5 sm:space-y-0'
+  const recipeCount = () => craftingResult()?.root.evaluatedRecipes.length ?? props.recipes.length
 
   return (
     <Show when={hasRecipes() || hasUses()}>
       <Card
         class="mb-4 overflow-hidden py-0! sm:mb-6"
         data-report-section="crafting-relations"
-        data-crafting-layout={isFullWidth() ? 'full' : 'compact'}
+        data-relation-mode={hasBoth() ? 'tabs' : hasRecipes() ? 'recipes-only' : 'uses-only'}
+        data-relation-active={activeCardTab()}
       >
-        <div
-          class={
-            hasBoth() && !isFullWidth()
-              ? 'grid divide-y divide-border md:grid-cols-2 md:divide-x md:divide-y-0'
-              : 'grid grid-cols-1 divide-y divide-border'
-          }
-        >
-          {/* 制作配方与递归成本树 */}
-          <Show when={hasRecipes() && craftingResult()}>
+        {/* 统一全宽顶栏：双侧存在时显示 [ 制作配方 N | 可用于合成 M ] 双 Tab；单侧存在时保持干净单标题 */}
+        <div class="flex min-h-11 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3.5 py-2 sm:px-5">
+          <Show
+            when={hasBoth()}
+            fallback={
+              <div class="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <span>{hasRecipes() ? '制作配方' : '可用于合成'}</span>
+                <span class="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-muted px-1.5 text-[11px] leading-none font-medium tabular-nums text-muted-foreground">
+                  {hasRecipes() ? recipeCount() : props.uses.length}
+                </span>
+              </div>
+            }
+          >
+            <TabsPrimitive
+              value={activeCardTab()}
+              onChange={(v) => setCardTab(v as RelationCardTab)}
+            >
+              <TabsPrimitive.List
+                aria-label="制作配方与可用于合成"
+                class="inline-flex items-center rounded-lg bg-muted p-0.5 text-muted-foreground"
+              >
+                <TabsPrimitive.Trigger
+                  value="recipes"
+                  data-relation-tab="recipes"
+                  class="inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[selected]:bg-background data-[selected]:text-foreground data-[selected]:shadow-2xs"
+                >
+                  <span>制作配方</span>
+                  <span class="text-[10px] tabular-nums opacity-70">{recipeCount()}</span>
+                </TabsPrimitive.Trigger>
+                <TabsPrimitive.Trigger
+                  value="uses"
+                  data-relation-tab="uses"
+                  class="inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[selected]:bg-background data-[selected]:text-foreground data-[selected]:shadow-2xs"
+                >
+                  <span>可用于合成</span>
+                  <span class="text-[10px] tabular-nums opacity-70">{props.uses.length}</span>
+                </TabsPrimitive.Trigger>
+              </TabsPrimitive.List>
+            </TabsPrimitive>
+          </Show>
+
+          {/* 顶栏右侧：制作配方时展示 8 职业切换条；可用于合成时展示筛选与分页 */}
+          <Show when={activeCardTab() === 'recipes' && craftingResult()}>
             {(result) => (
-              <CraftingTreePanel
-                itemId={props.itemId}
-                scope={props.scope}
-                result={result()}
-                loading={treeQuery.loading() && treeMarketData() === undefined}
-                error={treeQuery.error()}
-                onRetry={refetchTreeMarket}
-                isCompactDesktop={isCompactDesktop()}
-                onRequestFullWidth={() => setManualFullWidth(true)}
-                hasUses={hasUses()}
-                isFullWidth={isFullWidth()}
-                onToggleFullWidth={() => {
-                  const next = !isFullWidth()
-                  setManualFullWidth(next)
-                  if (!next && activeTab() !== 'tree') setActiveTab('tree')
-                }}
-                activeTab={activeTab()}
-                onTabChange={handleTabChange}
-                includeCrystals={includeCrystals()}
-                onIncludeCrystalsChange={setIncludeCrystals}
-                includeNpcShop={includeNpcShop()}
-                onIncludeNpcShopChange={setIncludeNpcShop}
-                isMultiWorldScope={isMultiWorldScope()}
-                baseScopeLabel={baseScopeLabel()}
-                candidateWorldCount={candidateWorldIds().length}
-                fullScopeUsedWorldCount={fullScopeUsedWorldCount()}
-                purchaseScope={purchaseScope()}
-                onPurchaseScopeChange={setPurchaseScope}
-                allowedWorldIds={allowedWorldIds()}
-                computeCrossWorldAnalysis={computeCrossWorldAnalysis}
-                overrides={overrides()}
-                onUpdateOverride={updateOverride}
-                onReplaceOverrides={setOverrides}
-                onResetNodeOverrides={resetNodeOverrides}
-                hasNodeOverrides={hasNodeOverrides()}
+              <RootRecipeJobSelector
+                root={result().root}
+                ready={result().ready}
+                isMobile={isMobile()}
+                onSelectRecipe={(recipeId) => updateOverride(props.itemId, { recipeId })}
               />
             )}
           </Show>
 
-          {/* 右列/底栏：可用于合成的下游产物 */}
-          <Show when={hasUses()}>
-            <section class="flex min-w-0 flex-col gap-1.5 px-3.5 pt-2.5 pb-3 sm:px-5 sm:pt-3 sm:pb-3.5" aria-label="可用于合成">
-              <div class="flex min-h-7 items-center justify-between gap-2">
-                <div class="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                  <span>可用于合成</span>
-                  <span class="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-muted px-1.5 text-[11px] leading-none font-medium tabular-nums">
-                    <span class="translate-y-px">{props.uses.length}</span>
-                  </span>
-                </div>
-                <div class="flex items-center gap-1.5">
-                  <Show when={props.uses.length > USES_PAGE_SIZE}>
-                    <input
-                      type="search"
-                      value={productQuery()}
-                      onInput={(e) => {
-                        setProductQuery(e.currentTarget.value)
-                        setPage(1)
-                      }}
-                      placeholder="筛选..."
-                      aria-label="筛选可合成产物"
-                      class="h-6 w-24 rounded-md border border-input bg-background px-2 text-[11px] text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:w-28"
-                    />
-                  </Show>
-                  <Show when={totalPages() > 1}>
-                    <div class="flex items-center gap-0.5 text-[11px] tabular-nums text-muted-foreground" role="navigation" aria-label="产物分页">
-                      <span class="mr-0.5">{page()}/{totalPages()}</span>
-                      <ButtonPrimitive
-                        type="button"
-                        disabled={page() <= 1}
-                        onClick={() => setPage((p) => Math.max(1, p - 1))}
-                        aria-label="上一页"
-                        class="inline-flex size-5 cursor-pointer items-center justify-center rounded border border-input bg-background text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        ‹
-                      </ButtonPrimitive>
-                      <ButtonPrimitive
-                        type="button"
-                        disabled={page() >= totalPages()}
-                        onClick={() => setPage((p) => Math.min(totalPages(), p + 1))}
-                        aria-label="下一页"
-                        class="inline-flex size-5 cursor-pointer items-center justify-center rounded border border-input bg-background text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        ›
-                      </ButtonPrimitive>
-                    </div>
-                  </Show>
-                </div>
-              </div>
-
-              <Show when={usesMarket.error() && usesMarket.data() === undefined}>
-                <div class="flex flex-wrap items-center justify-between gap-1 rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground" role="status">
-                  <span>产物行情暂时无法加载</span>
-                  <Button size="xs" variant="ghost" class="cursor-pointer" onClick={() => usesMarket.refetch()}>重试</Button>
-                </div>
+          <Show when={activeCardTab() === 'uses'}>
+            <div class="flex items-center gap-1.5">
+              <Show when={props.uses.length > USES_PAGE_SIZE}>
+                <input
+                  type="search"
+                  value={productQuery()}
+                  onInput={(e) => {
+                    setProductQuery(e.currentTarget.value)
+                    setPage(1)
+                  }}
+                  placeholder="筛选..."
+                  aria-label="筛选可合成产物"
+                  class="h-7 w-28 rounded-md border border-input bg-background px-2 text-[11px] text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:w-36"
+                />
               </Show>
-              <Show
-                when={pageUses().length > 0}
-                fallback={
-                  <div
-                    class={
-                      'flex flex-1 items-center justify-center rounded-md bg-muted/30 px-3 py-3 text-xs text-muted-foreground ' +
-                      (props.uses.length > USES_PAGE_SIZE ? 'min-h-14 sm:min-h-[177px]' : 'min-h-14')
-                    }
+              <Show when={totalPages() > 1}>
+                <div class="flex items-center gap-0.5 text-[11px] tabular-nums text-muted-foreground" role="navigation" aria-label="产物分页">
+                  <span class="mr-0.5">{page()}/{totalPages()}</span>
+                  <ButtonPrimitive
+                    type="button"
+                    disabled={page() <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    aria-label="上一页"
+                    class="inline-flex size-5.5 cursor-pointer items-center justify-center rounded border border-input bg-background text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    没有匹配「{productQuery()}」的产物
-                  </div>
-                }
-              >
-                <ul class={LIST_GRID_CLASS} aria-busy={usesMarket.loading()}>
-                  <CompactListHeader qtyHeader="消耗" />
-                  <For each={pageUses()}>
-                    {(use) => (
-                      <li class="sm:contents">
-                        <CompactRelationRow
-                          itemId={use.resultItemId}
-                          href={buildItemHref(use.resultItemId, props.scope)}
-                          qtyLabel={`×${use.quantity}`}
-                          mobileQtyPrefix="耗"
-                          qtyTitle={`每次合成消耗 ${use.quantity} 个当前物品`}
-                          compactSplit={isCompactDesktop()}
-                          data={usesMarket.data()?.get(use.resultItemId)}
-                          loading={usesMarket.loading() && usesMarket.data() === undefined}
-                        />
-                      </li>
-                    )}
-                  </For>
-                  <For each={usesSpacerRows()}>
-                    {() => <li class="hidden sm:block sm:col-span-full sm:h-7.5" aria-hidden="true" />}
-                  </For>
-                </ul>
+                    ‹
+                  </ButtonPrimitive>
+                  <ButtonPrimitive
+                    type="button"
+                    disabled={page() >= totalPages()}
+                    onClick={() => setPage((p) => Math.min(totalPages(), p + 1))}
+                    aria-label="下一页"
+                    class="inline-flex size-5.5 cursor-pointer items-center justify-center rounded border border-input bg-background text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    ›
+                  </ButtonPrimitive>
+                </div>
               </Show>
-            </section>
+            </div>
           </Show>
         </div>
+
+        {/* 内容区：制作配方与成本树 */}
+        <Show when={activeCardTab() === 'recipes' && craftingResult()}>
+          {(result) => (
+            <CraftingTreePanel
+              itemId={props.itemId}
+              scope={props.scope}
+              result={result()}
+              loading={treeQuery.loading() && treeMarketData() === undefined}
+              error={treeQuery.error()}
+              onRetry={refetchTreeMarket}
+              includeCrystals={includeCrystals()}
+              onIncludeCrystalsChange={setIncludeCrystals}
+              includeNpcShop={includeNpcShop()}
+              onIncludeNpcShopChange={setIncludeNpcShop}
+              isMultiWorldScope={isMultiWorldScope()}
+              baseScopeLabel={baseScopeLabel()}
+              candidateWorldCount={candidateWorldIds().length}
+              fullScopeUsedWorldCount={fullScopeUsedWorldCount()}
+              purchaseScope={purchaseScope()}
+              onPurchaseScopeChange={setPurchaseScope}
+              allowedWorldIds={allowedWorldIds()}
+              computeCrossWorldAnalysis={computeCrossWorldAnalysis}
+              overrides={overrides()}
+              onUpdateOverride={updateOverride}
+              onReplaceOverrides={setOverrides}
+              onResetNodeOverrides={resetNodeOverrides}
+              hasNodeOverrides={hasNodeOverrides()}
+            />
+          )}
+        </Show>
+
+        {/* 内容区：可用于合成的下游产物 */}
+        <Show when={activeCardTab() === 'uses'}>
+          <section class="flex min-w-0 flex-col gap-1.5 px-3.5 pt-2.5 pb-3.5 sm:px-5 sm:pt-3 sm:pb-4" aria-label="可用于合成">
+            <Show when={usesMarket.error() && usesMarket.data() === undefined}>
+              <div class="flex flex-wrap items-center justify-between gap-1 rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground" role="status">
+                <span>产物行情暂时无法加载</span>
+                <Button size="xs" variant="ghost" class="cursor-pointer" onClick={() => usesMarket.refetch()}>重试</Button>
+              </div>
+            </Show>
+            <Show
+              when={pageUses().length > 0}
+              fallback={
+                <div class="flex min-h-20 flex-1 items-center justify-center rounded-md bg-muted/30 px-3 py-4 text-xs text-muted-foreground">
+                  没有匹配「{productQuery()}」的产物
+                </div>
+              }
+            >
+              <ul class={LIST_GRID_CLASS} aria-busy={usesMarket.loading()}>
+                <CompactListHeader qtyHeader="消耗" />
+                <For each={pageUses()}>
+                  {(use) => (
+                    <li class="sm:contents">
+                      <CompactRelationRow
+                        itemId={use.resultItemId}
+                        href={buildItemHref(use.resultItemId, props.scope)}
+                        qtyLabel={`×${use.quantity}`}
+                        mobileQtyPrefix="耗"
+                        qtyTitle={`每次合成消耗 ${use.quantity} 个当前物品`}
+                        data={usesMarket.data()?.get(use.resultItemId)}
+                        loading={usesMarket.loading() && usesMarket.data() === undefined}
+                      />
+                    </li>
+                  )}
+                </For>
+                <For each={usesSpacerRows()}>
+                  {() => <li class="hidden sm:block sm:col-span-full sm:h-7.5" aria-hidden="true" />}
+                </For>
+              </ul>
+            </Show>
+          </section>
+        </Show>
       </Card>
     </Show>
   )
