@@ -80,6 +80,7 @@ export function isUnifiedScopeRegion(region: string, dataCenters: readonly DataC
 /** Immutable, per-report metadata. No global stores or browser APIs. */
 export function createWorldDirectory(dataCenters: readonly DataCenter[], worlds: readonly World[]) {
   const nameById = new Map(worlds.map(world => [world.id, world.name]))
+  const idByName = new Map(worlds.map(world => [world.name, world.id]))
   const dcById = new Map<number, string>()
   const dcByName = new Map<string, string>()
   const regionById = new Map<number, string>()
@@ -152,10 +153,33 @@ export function createWorldDirectory(dataCenters: readonly DataCenter[], worlds:
     })))
   }
 
+  function scopedWorldIds(scope: string): number[] {
+    const effective = normalizeScope(scope)
+    if (!effective) return []
+    const regionDcs = dataCenters.filter(dc => dc.region === effective)
+    const dcs = regionDcs.length ? regionDcs : dataCenters.filter(dc => dc.name === effective)
+    if (dcs.length) {
+      const seen = new Set<number>()
+      const result: number[] = []
+      for (const dc of dcs) {
+        for (const id of dc.worlds) {
+          if (!seen.has(id) && nameById.has(id)) {
+            seen.add(id)
+            result.push(id)
+          }
+        }
+      }
+      return result
+    }
+    const singleId = idByName.get(effective)
+    return singleId != null ? [singleId] : []
+  }
+
   return {
     dataCenters,
     ready: dataCenters.length > 0 && worlds.length > 0,
     worldName: (id: number) => nameById.get(id) ?? null,
+    worldIdByName: (name: string) => idByName.get(name) ?? null,
     dcNameById: (id: number) => dcById.get(id) ?? null,
     dcNameByWorldName: (name: string) => dcByName.get(name) ?? null,
     regionById: (id: number) => regionById.get(id) ?? null,
@@ -173,6 +197,7 @@ export function createWorldDirectory(dataCenters: readonly DataCenter[], worlds:
     },
     normalizeScope,
     scopedWorldNames,
+    scopedWorldIds,
     filterRows<T extends { worldName?: string }>(rows: T[], scope: string): T[] {
       // Preserve the web page's fallback when metadata could not be loaded.
       if (!dataCenters.length || !worlds.length) return rows

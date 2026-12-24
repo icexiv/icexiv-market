@@ -13,17 +13,29 @@ import {
   formatShoppingListText,
   getNextToggleCraftMode,
   isCraftingNodeExpanded,
+  resolveScopedMarketQualityQuote,
+  solveCrossWorldPurchasePlans,
   type CraftingDataProvider,
   type CraftingNodeOverride,
 } from '../packages/shared/src/crafting-tree'
 import type { CompactRecipe, ItemSources } from '../packages/shared/src/item-relations'
-import type { AggregatedItemData } from '../packages/shared/src/types'
+import type { AggregatedItemData, WorldQualityMinPrices } from '../packages/shared/src/types'
 
 function makePrice(
   itemId: number,
   nqPrice?: number,
-  opts?: { hqPrice?: number; nqWorld?: number; hqWorld?: number },
+  opts?: {
+    hqPrice?: number
+    nqWorld?: number
+    hqWorld?: number
+    worldPrices?: Record<number, WorldQualityMinPrices>
+  },
 ): [number, AggregatedItemData] {
+  const wp = opts?.worldPrices
+    ? new Map<number, WorldQualityMinPrices>(
+        Object.entries(opts.worldPrices).map(([k, v]) => [Number(k), v]),
+      )
+    : undefined
   return [
     itemId,
     {
@@ -36,6 +48,7 @@ function makePrice(
         ...(opts?.hqPrice !== undefined ? { minListingPrice: opts.hqPrice } : {}),
         ...(opts?.hqWorld !== undefined ? { minListingWorldId: opts.hqWorld } : {}),
       },
+      ...(wp ? { worldPrices: wp } : {}),
     },
   ]
 }
@@ -79,7 +92,7 @@ describe('crafting-tree engine', () => {
       makePrice(101, 100),
       makePrice(2, 10),
     ])
-    const res = evaluateCraftingTree(500, prices, {}, provider)
+    const res = evaluateCraftingTree(500, prices, { includeCrystals: true }, provider)
     expect(res.root.evaluatedRecipes).toHaveLength(2)
     expect(res.root.bestRecipe?.recipe.id).toBe(202)
     expect(res.root.craftUnitPrice).toBe(210)
@@ -105,7 +118,7 @@ describe('crafting-tree engine', () => {
       makePrice(1002, 50),
       makePrice(2, 10),
     ])
-    const res = evaluateCraftingTree(1000, prices, {}, provider)
+    const res = evaluateCraftingTree(1000, prices, { includeCrystals: true }, provider)
     // 1002 环边截断为直购（1000=500 + 1002=50 = 550 > 50），因此 1002 选择直购 50
     expect(res.nodes.get(1002)!.decision).toBe('buy')
     // 1001 自搓成本 2*50 = 100 < 400 -> 自搓
@@ -166,7 +179,7 @@ describe('crafting-tree engine', () => {
       makePrice(8, 15),
     ])
 
-    const res = evaluateCraftingTree(1, prices, { targetCount: 1 }, provider)
+    const res = evaluateCraftingTree(1, prices, { targetCount: 1, includeCrystals: true }, provider)
     // 40 单次产 3 成本 2*30+15 = 75 -> 25/个 < 500 -> 自搓
     expect(res.nodes.get(40)!.decision).toBe('craft')
     expect(res.nodes.get(20)!.decision).toBe('craft')
@@ -201,7 +214,7 @@ describe('crafting-tree engine', () => {
       30: [{ id: 3, job: 2, level: 85, yield: 1, ingredients: [[40, 2]] }],
       40: [{ id: 4, job: 6, level: 80, yield: 3, ingredients: [[50, 2], [8, 1]] }],
     })
-    const resSurplus = evaluateCraftingTree(1, prices, { targetCount: 1 }, providerSurplus)
+    const resSurplus = evaluateCraftingTree(1, prices, { targetCount: 1, includeCrystals: true }, providerSurplus)
     const s40 = resSurplus.craftingSteps.find((s) => s.itemId === 40)!
     expect(s40.needed).toBe(4)
     expect(s40.crafts).toBe(2)
@@ -265,8 +278,8 @@ describe('crafting-tree engine', () => {
       makePrice(2, 30),
     ])
 
-    // 默认开启含 NPC 商店价（不含受限）
-    const resDefault = evaluateCraftingTree(5057, prices, {}, provider)
+    // 开启计入水晶 + 默认开启含 NPC 商店价（不含受限）
+    const resDefault = evaluateCraftingTree(5057, prices, { includeCrystals: true }, provider)
     expect(resDefault.nodes.get(5111)!.buySource).toBe('npc')
     expect(resDefault.nodes.get(5111)!.buyUnitPrice).toBe(18)
     expect(resDefault.nodes.get(5112)!.buySource).toBe('market')
@@ -275,19 +288,19 @@ describe('crafting-tree engine', () => {
     expect(resDefault.shoppingList.find((i) => i.itemId === 5111)?.category).toBe('npc')
 
     // 关闭含 NPC 商店价
-    const resNoNpc = evaluateCraftingTree(5057, prices, { includeNpcShop: false }, provider)
+    const resNoNpc = evaluateCraftingTree(5057, prices, { includeCrystals: true, includeNpcShop: false }, provider)
     expect(resNoNpc.nodes.get(5111)!.buySource).toBe('market')
     expect(resNoNpc.nodes.get(5111)!.buyUnitPrice).toBe(80)
     expect(resNoNpc.batchTotalCost).toBe(80 * 3 + 120 + 30)
 
     // 开启受限商店
-    const resRestricted = evaluateCraftingTree(5057, prices, { includeRestrictedNpc: true }, provider)
+    const resRestricted = evaluateCraftingTree(5057, prices, { includeCrystals: true, includeRestrictedNpc: true }, provider)
     expect(resRestricted.nodes.get(5112)!.buySource).toBe('npc')
     expect(resRestricted.nodes.get(5112)!.buyUnitPrice).toBe(50)
 
     // 若把 5111 切为 HQ，NPC 商店不卖 HQ -> 走板子 HQ 价 200
     const overrides = new Map<number, CraftingNodeOverride>([[5111, { quality: 'hq' }]])
-    const resHq = evaluateCraftingTree(5057, prices, { overrides }, provider)
+    const resHq = evaluateCraftingTree(5057, prices, { includeCrystals: true, overrides }, provider)
     expect(resHq.nodes.get(5111)!.quality).toBe('hq')
     expect(resHq.nodes.get(5111)!.buySource).toBe('market')
     expect(resHq.nodes.get(5111)!.buyUnitPrice).toBe(200)
@@ -310,16 +323,17 @@ describe('crafting-tree engine', () => {
       makePrice(3, 10),
     ])
 
-    // 1. 关闭计入水晶
-    const noCrystals = evaluateCraftingTree(100, prices, { includeCrystals: false }, provider)
+    // 1. 默认不计入水晶（includeCrystals 默认为 false）
+    const noCrystals = evaluateCraftingTree(100, prices, {}, provider)
     expect(noCrystals.batchTotalCost).toBe(100) // 2 * 50
     expect(noCrystals.shoppingList.some((i) => i.category === 'crystal')).toBe(false)
+    expect(noCrystals.shoppingList.reduce((s, i) => s + (i.totalPrice ?? 0), 0)).toBe(noCrystals.batchTotalCost)
 
     // 2. 锁定节点 200 使用 recipeId 22
     const lockRecipe = evaluateCraftingTree(
       100,
       prices,
-      { overrides: new Map([[200, { recipeId: 22 }]]) },
+      { includeCrystals: true, overrides: new Map([[200, { recipeId: 22 }]]) },
       provider,
     )
     expect(lockRecipe.nodes.get(200)!.selectedRecipe?.recipe.id).toBe(22)
@@ -330,7 +344,7 @@ describe('crafting-tree engine', () => {
     const lockBuy = evaluateCraftingTree(
       100,
       prices,
-      { overrides: new Map([[200, { mode: 'buy' }]]) },
+      { includeCrystals: true, overrides: new Map([[200, { mode: 'buy' }]]) },
       provider,
     )
     expect(lockBuy.nodes.get(200)!.decision).toBe('buy')
@@ -341,7 +355,7 @@ describe('crafting-tree engine', () => {
     const disabledNode = evaluateCraftingTree(
       100,
       prices,
-      { overrides: new Map([[200, { disabled: true }]]) },
+      { includeCrystals: true, overrides: new Map([[200, { disabled: true }]]) },
       provider,
     )
     expect(disabledNode.nodes.get(200)!.effectiveUnitPrice).toBe(0)
@@ -385,7 +399,7 @@ describe('crafting-tree engine', () => {
       makePrice(5012, 50, { nqWorld: 1043 }),
       makePrice(2, 20, { nqWorld: 1043 }),
     ])
-    const res = evaluateCraftingTree(5001, prices, {}, provider)
+    const res = evaluateCraftingTree(5001, prices, { includeCrystals: true }, provider)
 
     const names: Record<number, string> = { 5010: '黑星石', 5011: '玫瑰石榴石', 5012: '低级矿石', 2: '火之碎晶' }
     const worlds: Record<number, string> = { 1043: '紫水栈桥', 1045: '摩杜纳' }
@@ -553,13 +567,122 @@ describe('crafting-tree engine', () => {
     expect(resExcludeParent.craftingSteps.map((s) => s.itemId)).toEqual([1000])
   })
 
-  test('inline job tabs reuse craft job icons and tree panel implements unified expand=craft table with P0 DC hiding', () => {
+  test('solves cross-world purchase plans (K=1/2/3, 1-swap, out-of-stock demotion, NPC universal) and falls back to crafting when locked world lacks intermediate', () => {
+    // 4 个服务器：101, 102, 103, 104
+    // 5 个材料：A(10), B(20), C(30), D(40), NPC料(50, NPC=25)
+    // - 104 缺最贵的 A(10)，其余极便宜（局部总价低但缺货，单服排序必须沉底并标 缺 1 项！）
+    // - 101 全部有货，单服最优 (A=100, B=100, C=100, D=100) = 400 + 25 = 425
+    // - 102 + 103 组合：A 在 102 仅 20，B 在 102 仅 20，C 在 103 仅 20，D 在 103 仅 20 -> 两服总价 80 + 25 = 105！
+    //   （且贪心从 101 出发时，1-swap 必须把 101 替换成 102/103 组合找到最优解 105！）
+    const provider = makeProvider(
+      {
+        9000: [{ id: 1, job: 0, level: 100, yield: 1, ingredients: [[1010, 1], [1020, 1], [1030, 1], [1040, 1], [1050, 1], [14, 5]] }],
+      },
+      {
+        1050: { gilShop: { price: 25 } },
+      },
+    )
+    const prices = new Map([
+      makePrice(9000, 1000),
+      makePrice(1010, 20, { nqWorld: 102, worldPrices: { 101: { nq: 100 }, 102: { nq: 20 }, 103: { nq: 200 } } }), // 104 缺货
+      makePrice(1020, 10, { nqWorld: 104, worldPrices: { 101: { nq: 100 }, 102: { nq: 20 }, 103: { nq: 200 }, 104: { nq: 10 } } }),
+      makePrice(1030, 10, { nqWorld: 104, worldPrices: { 101: { nq: 100 }, 102: { nq: 200 }, 103: { nq: 20 }, 104: { nq: 10 } } }),
+      makePrice(1040, 10, { nqWorld: 104, worldPrices: { 101: { nq: 100 }, 102: { nq: 200 }, 103: { nq: 20 }, 104: { nq: 10 } } }),
+      makePrice(1050, 80, { nqWorld: 101, worldPrices: { 101: { nq: 80 } } }), // NPC 25 全服通用
+      makePrice(14, 100, { nqWorld: 101, worldPrices: { 101: { nq: 100 } } }), // 水晶默认不计入
+    ])
+
+    const fullRes = evaluateCraftingTree(9000, prices, {}, provider)
+    // 默认不计水晶：全区最低 = 20(102) + 10(104) + 10(104) + 10(104) + 25(NPC) = 75
+    expect(fullRes.batchTotalCost).toBe(75)
+    expect(fullRes.shoppingList.some((i) => i.itemId === 14)).toBe(false)
+
+    const analysis = solveCrossWorldPurchasePlans(fullRes.shoppingList, fullRes.nodes, [101, 102, 103, 104], true)
+    expect(analysis.all.totalCost).toBe(75)
+    expect(analysis.all.missingCount).toBe(0)
+    expect(analysis.all.usedWorldIds.sort((a, b) => a - b)).toEqual([102, 104])
+
+    // 单服排序：全部有货的 101(425) < 102(465) = 103(465) 排在前面，缺 A 的 104(55, 缺 1 项) 必须沉底！
+    expect(analysis.singleWorlds.map((w) => w.worldIds[0])).toEqual([101, 102, 103, 104])
+    expect(analysis.singleWorlds[0]!.totalCost).toBe(425)
+    expect(analysis.singleWorlds[0]!.missingCount).toBe(0)
+    expect(analysis.singleWorlds[0]!.deltaFromAll).toBe(350)
+    expect(analysis.singleWorlds[3]!.worldIds[0]).toBe(104)
+    expect(analysis.singleWorlds[3]!.missingCount).toBe(1)
+    expect(analysis.singleWorlds[3]!.deltaFromAll).toBeNull()
+
+    // 1-swap 校验：扩展到 5 服场景（全区涉及 4 服，触发 K=3 / K=2 / K=1）
+    const prices4 = new Map([
+      makePrice(9000, 1000),
+      makePrice(1010, 20, { nqWorld: 102, worldPrices: { 101: { nq: 100 }, 102: { nq: 20 }, 103: { nq: 200 }, 105: { nq: 200 } } }),
+      makePrice(1020, 15, { nqWorld: 105, worldPrices: { 101: { nq: 100 }, 102: { nq: 20 }, 103: { nq: 200 }, 104: { nq: 18 }, 105: { nq: 15 } } }),
+      makePrice(1030, 12, { nqWorld: 103, worldPrices: { 101: { nq: 100 }, 102: { nq: 200 }, 103: { nq: 12 }, 104: { nq: 19 }, 105: { nq: 200 } } }),
+      makePrice(1040, 10, { nqWorld: 104, worldPrices: { 101: { nq: 100 }, 102: { nq: 200 }, 103: { nq: 20 }, 104: { nq: 10 }, 105: { nq: 200 } } }),
+      makePrice(1050, 80, { nqWorld: 101, worldPrices: { 101: { nq: 80 } } }),
+    ])
+    const full4 = evaluateCraftingTree(9000, prices4, {}, provider)
+    const analysis4 = solveCrossWorldPurchasePlans(full4.shoppingList, full4.nodes, [101, 102, 103, 104, 105], true)
+    expect(analysis4.all.usedWorldIds.length).toBe(4)
+    expect(analysis4.limitPlans.map((p) => p.maxWorlds)).toEqual([3, 2, 1])
+    const plan2 = analysis4.limitPlans.find((p) => p.maxWorlds === 2)!
+    // K=2 最优组合通过 1-swap 摆脱单服种子 101，找到全局最优 {102, 104} = 20+18+19+10+25 = 92
+    expect(plan2.totalCost).toBe(92)
+    expect(plan2.usedWorldIds.sort((a, b) => a - b)).toEqual([102, 104])
+    expect(plan2.deltaFromAll).toBe(92 - analysis4.all.totalCost)
+
+    // 限定 allowedWorldIds 后的树重算 + 缺货自动展开自搓兜底：
+    // 成品 8000 需 1× 半成品 8001；8001 可用 1× 原料 8002 自搓
+    // 全区：8001 在 201 服仅售 100（直购更省），8002 在 202 服售 150
+    // 限定仅在 202 服采购时：8001 在 202 服无货，DP 自动展开 8001 改为自搓并采购 202 服的 8002 (150)！
+    const fallbackProvider = makeProvider({
+      8000: [{ id: 10, job: 1, level: 100, yield: 1, ingredients: [[8001, 1]] }],
+      8001: [{ id: 11, job: 1, level: 100, yield: 1, ingredients: [[8002, 1]] }],
+    })
+    const fallbackPrices = new Map([
+      makePrice(8000, 500, { nqWorld: 201, worldPrices: { 201: { nq: 500 }, 202: { nq: 500 } } }),
+      makePrice(8001, 100, { nqWorld: 201, worldPrices: { 201: { nq: 100 } } }), // 202 服无货
+      makePrice(8002, 150, { nqWorld: 202, worldPrices: { 202: { nq: 150 } } }),
+    ])
+    const resAll = evaluateCraftingTree(8000, fallbackPrices, {}, fallbackProvider)
+    expect(isCraftingNodeExpanded(resAll.nodes.get(8001))).toBe(false)
+    expect(resAll.batchTotalCost).toBe(100)
+    expect(resAll.craftingSteps.map((s) => s.itemId)).toEqual([8000])
+
+    const resWorld202 = evaluateCraftingTree(
+      8000,
+      fallbackPrices,
+      { allowedWorldIds: new Set([202]) },
+      fallbackProvider,
+    )
+    expect(isCraftingNodeExpanded(resWorld202.nodes.get(8001))).toBe(true)
+    expect(resWorld202.batchTotalCost).toBe(150)
+    expect(resWorld202.batchMissingCount).toBe(0)
+    expect(resWorld202.shoppingList.map((i) => ({ id: i.itemId, w: i.worldId }))).toEqual([{ id: 8002, w: 202 }])
+    expect(resWorld202.craftingSteps.map((s) => s.itemId)).toEqual([8001, 8000])
+
+    // 校验 resolveScopedMarketQualityQuote 在无货服返回 null
+    expect(resolveScopedMarketQualityQuote(fallbackPrices.get(8001), 'nq', new Set([202])).price).toBeNull()
+    expect(resolveScopedMarketQualityQuote(fallbackPrices.get(8001), 'nq', new Set([201]))).toEqual({
+      price: 100,
+      worldId: 201,
+    })
+  })
+
+  test('inline job tabs reuse craft job icons, preferences stay decoupled from reset, and desktop checkbox uses factory', () => {
     const pickerSrc = readFileSync(
       new URL('../packages/ui/src/item-report/crafting-recipe-picker.tsx', import.meta.url),
       'utf-8',
     )
     const panelSrc = readFileSync(
       new URL('../packages/ui/src/item-report/crafting-tree-panel.tsx', import.meta.url),
+      'utf-8',
+    )
+    const relationsSrc = readFileSync(
+      new URL('../packages/ui/src/item-report/item-relations.tsx', import.meta.url),
+      'utf-8',
+    )
+    const scopePickerSrc = readFileSync(
+      new URL('../packages/ui/src/item-report/crafting-purchase-scope-picker.tsx', import.meta.url),
       'utf-8',
     )
 
@@ -569,13 +692,24 @@ describe('crafting-tree engine', () => {
     expect(pickerSrc).toContain('getIconUrl(iconId())')
     expect(pickerSrc).toContain('getCraftJobIconId(recipe.job)')
 
-    // 统一心智模型：无独立 manualExpand 状态，展开态直接绑定 isCraftingNodeExpanded / getNextToggleCraftMode
+    // 已去掉「件数」步进器；默认不计入水晶；按最优恢复仅作用于节点覆写
+    expect(panelSrc).not.toContain('aria-label="制作件数"')
+    expect(relationsSrc).toContain('const [includeCrystals, setIncludeCrystals] = createSignal(false)')
+    expect(relationsSrc).toContain('const hasNodeOverrides = createMemo(() => overrides().size > 0)')
+    expect(relationsSrc).toMatch(/const resetNodeOverrides = \(\) => \{\s*setOverrides\(new Map\(\)\)\s*\}/)
+
+    // 桌面与移动端使用工厂函数渲染勾选框（避免 Solid 真实 DOM 节点被移动）
+    expect(panelSrc).toContain('const renderStockCheckbox = () =>')
+    expect(panelSrc.match(/\{renderStockCheckbox\(\)\}/g)?.length).toBe(2)
+
+    // 统一心智模型与 P0 统一互通区规则
     expect(panelSrc).not.toContain('manualExpand')
     expect(panelSrc).toContain('isCraftingNodeExpanded')
     expect(panelSrc).toContain('getNextToggleCraftMode')
     expect(panelSrc).toContain('computeCraftingNodeTotalSavings')
     expect(panelSrc).toContain('NON_HQ_HATCH_BG')
     expect(panelSrc).toContain("import { CopyButton } from '../copy-button'")
+    expect(scopePickerSrc).toContain('isUnifiedWorldId')
 
     // CopyButton 绝不嵌套在 <A> 内
     const linkMatches = [...panelSrc.matchAll(/<A\b[\s\S]*?<\/A>/g)]
@@ -583,10 +717,5 @@ describe('crafting-tree engine', () => {
     for (const match of linkMatches) {
       expect(match[0]).not.toContain('<CopyButton')
     }
-
-    // 树节点与采购清单遵守 P0 统一互通区隐藏冗余 DcBadge 规则
-    expect(panelSrc).toContain('isUnifiedWorldId')
-    expect(panelSrc).toContain('isUnifiedScopeRegion')
-    expect(panelSrc).toContain('getLegacyChinaDcLabel')
   })
 })

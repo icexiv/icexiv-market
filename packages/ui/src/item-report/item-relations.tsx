@@ -4,19 +4,24 @@ import { Root as ButtonPrimitive } from '@kobalte/core/button'
 import {
   buildCraftingGraph,
   collectCraftingPrefetchIds,
+  createQueryResource,
   defaultCraftingDataProvider,
   evaluateCraftingTree,
+  fetchCraftingMarketSnapshots,
   getItemIconUrl,
   getItemInfo,
   getItemName,
   getItemRecipes,
   getLegacyChinaDcLabel,
   isItemsLoaded,
+  matchedData,
   selectedRegion,
+  solveCrossWorldPurchasePlans,
   worldDirectory,
   type AggregatedItemData,
   type CompactRecipe,
   type CraftingNodeOverride,
+  type CraftingPurchaseScope,
   type MarketQuality,
   type RecipeProductUse,
 } from '@xiv-market/shared'
@@ -26,6 +31,7 @@ import { CopyButton } from '../copy-button'
 import { formatGil as formatCompactGil } from '../format'
 import { ItemIcon } from '../item-icon'
 import { createMarketListAggregates, type HomeMarketListCache } from '../market-list'
+import { createMarketListCache } from '../market-list-cache'
 import { Skeleton } from '../skeleton'
 import { useErrorToast } from '../use-error-toast'
 import { DcBadge } from '../world-badge'
@@ -34,6 +40,30 @@ import { formatGil, formatTime } from './format'
 import { ItemSourceChips, type ItemSourceChipsProps } from './source-chips'
 
 export { ItemSourceChips, type ItemSourceChipsProps }
+
+// 配方树专用 30 秒内存快照缓存（单次精简 /api/v2/<scope>/<ids> 请求，同时缓存各服务器最低 NQ/HQ 价）
+function createCraftingSnapshotCache() {
+  const [revision, setRevision] = createSignal(0)
+  const cache = createMarketListCache(
+    (scope, ids, signal) => fetchCraftingMarketSnapshots(scope, ids.join(','), signal),
+    () => setRevision((v) => v + 1),
+    Date.now,
+    { batchSize: 100 },
+  )
+  return {
+    load: cache.load,
+    read: (...args: Parameters<typeof cache.read>) => {
+      revision()
+      return cache.read(...args)
+    },
+  }
+}
+
+let sharedCraftingSnapshotCache: ReturnType<typeof createCraftingSnapshotCache> | undefined
+function getCraftingSnapshotCache() {
+  sharedCraftingSnapshotCache ??= createCraftingSnapshotCache()
+  return sharedCraftingSnapshotCache
+}
 
 function buildItemHref(itemId: number, scope?: string): string {
   if (!scope) return `/item/${itemId}`
@@ -297,25 +327,32 @@ const USES_PAGE_SIZE = 5
 export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
   const [activeTab, setActiveTab] = createSignal<CraftingPanelTab>('tree')
   const [manualFullWidth, setManualFullWidth] = createSignal<boolean | null>(null)
-  const [targetCount, setTargetCount] = createSignal(1)
-  const [includeCrystals, setIncludeCrystals] = createSignal(true)
+  // 计价口径/偏好（默认不计入水晶、含 NPC 商店价、全范围采购），与节点手动覆写彻底解耦
+  const [includeCrystals, setIncludeCrystals] = createSignal(false)
   const [includeNpcShop, setIncludeNpcShop] = createSignal(true)
+  const [purchaseScope, setPurchaseScope] = createSignal<CraftingPurchaseScope>({ kind: 'all' })
+  // 节点级手动覆写（仅此状态触发与被「按最优恢复」重置）
   const [overrides, setOverrides] = createSignal<ReadonlyMap<number, CraftingNodeOverride>>(new Map())
 
   const [productQuery, setProductQuery] = createSignal('')
   const [requestedPage, setPage] = createSignal(1)
 
+  const effectiveScope = () => props.scope || selectedRegion()
+
   createEffect(() => {
     props.itemId
     setActiveTab('tree')
     setManualFullWidth(null)
-    setTargetCount(1)
-    setIncludeCrystals(true)
-    setIncludeNpcShop(true)
+    setPurchaseScope({ kind: 'all' })
     setOverrides(new Map())
     setProductQuery('')
     setPage(1)
   })
+
+  // 页面顶部范围变化时，重置配方采购范围为全范围，避免跨区残留旧服 ID
+  createEffect(on(effectiveScope, () => {
+    setPurchaseScope({ kind: 'all' })
+  }, { defer: true }))
 
   const hasRecipes = () => props.recipes.length > 0
   const hasUses = () => props.uses.length > 0
@@ -333,7 +370,6 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
       const next = new Map(prev)
       const current = next.get(itemId) ?? {}
       const merged: CraftingNodeOverride = { ...current, ...patch }
-      // 清理默认值，保持 overrides 干净
       if (merged.mode === 'auto') delete merged.mode
       if (merged.disabled === false) delete merged.disabled
       if (
@@ -350,24 +386,15 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
     })
   }
 
-  const hasCustomizations = createMemo(() =>
-    overrides().size > 0 ||
-    targetCount() !== 1 ||
-    !includeCrystals() ||
-    !includeNpcShop(),
-  )
-
-  const resetCustomizations = () => {
-    setTargetCount(1)
-    setIncludeCrystals(true)
-    setIncludeNpcShop(true)
+  // 「按最优恢复」仅反映并清除节点级手动覆写，不触碰水晶/NPC/采购范围偏好
+  const hasNodeOverrides = createMemo(() => overrides().size > 0)
+  const resetNodeOverrides = () => {
     setOverrides(new Map())
   }
 
-  // 阶段一：纯内存静态 DAG 构建（同步 < 1ms），并收集最多 100 个预取 ID（1 次 HTTP 请求）
+  // 阶段一：纯内存静态 DAG 构建（同步 < 1ms），并收集最多 100 个预取 ID（1 次精简快照请求）
   const craftingGraph = createMemo(() => {
     if (!hasRecipes()) return null
-    // 订阅 props.recipes 变化以便异步市场数据就绪后重新建图
     props.recipes
     return buildCraftingGraph(props.itemId, getItemRecipes)
   })
@@ -379,21 +406,57 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
     return ids.length ? ids : undefined
   })
 
-  const treeMarket = createMarketListAggregates(
-    props.cache,
-    treePrefetchIds,
-    () => Boolean(treePrefetchIds()?.length),
+  const snapshotCache = getCraftingSnapshotCache()
+  const [treeRefresh, setTreeRefresh] = createSignal(0)
+  let lastTreeRefresh = treeRefresh()
+  const treeIdsKey = createMemo(() => treePrefetchIds()?.join(','))
+  const treeQuery = createQueryResource(
+    () => {
+      const ids = treeIdsKey()
+      if (!ids) return null
+      return { scope: effectiveScope(), ids, refresh: treeRefresh() }
+    },
+    ({ scope, ids, refresh }, signal) => {
+      const force = refresh !== lastTreeRefresh
+      lastTreeRefresh = refresh
+      return snapshotCache.load(scope, ids.split(',').map(Number), signal, force)
+    },
   )
+  const treeMarketData = createMemo(() => {
+    const ids = treeIdsKey()
+    if (!ids) return undefined
+    const scope = effectiveScope()
+    const snapshot = matchedData(treeQuery.res(), (q) => q.scope === scope && q.ids === ids)
+    return snapshotCache.read(scope, ids.split(',').map(Number), snapshot)
+  })
+  const refetchTreeMarket = () => {
+    if (treeIdsKey()) setTreeRefresh((n) => n + 1)
+  }
 
-  // 阶段二 + 阶段三：DAG 动态规划 + 拓扑批次回溯
-  const craftingResult = createMemo(() => {
+  const candidateWorldIds = createMemo(() => worldDirectory().scopedWorldIds(effectiveScope()))
+  const isMultiWorldScope = () => candidateWorldIds().length > 1
+  const baseScopeLabel = () => {
+    const eff = effectiveScope()
+    return eff === selectedRegion() ? '全区' : eff
+  }
+
+  const allowedWorldIds = createMemo<ReadonlySet<number> | undefined>(() => {
+    if (!isMultiWorldScope()) return undefined
+    const s = purchaseScope()
+    if (s.kind === 'all') return undefined
+    if (s.kind === 'world') return new Set([s.worldId])
+    return new Set(s.worldIds)
+  })
+
+  // 基准全范围评估（用于跨服方案对比与涉及服务器数统计，不因选定某方案而产生循环反馈）
+  const fullScopeResult = createMemo(() => {
     const graph = craftingGraph()
     if (!graph) return null
     return evaluateCraftingTree(
       props.itemId,
-      treeMarket.data(),
+      treeMarketData(),
       {
-        targetCount: targetCount(),
+        targetCount: 1,
         rootQuality: props.quality ?? 'nq',
         includeCrystals: includeCrystals(),
         includeNpcShop: includeNpcShop(),
@@ -404,6 +467,55 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
       graph,
     )
   })
+
+  // 当前生效评估（限定服务器集合时实时重算所有叶子价格、DP 兜底自搓决策、采购清单与制作工序）
+  const craftingResult = createMemo(() => {
+    const base = fullScopeResult()
+    const allowed = allowedWorldIds()
+    if (!base || !allowed) return base
+    const graph = craftingGraph()
+    if (!graph) return null
+    return evaluateCraftingTree(
+      props.itemId,
+      treeMarketData(),
+      {
+        targetCount: 1,
+        rootQuality: props.quality ?? 'nq',
+        includeCrystals: includeCrystals(),
+        includeNpcShop: includeNpcShop(),
+        overrides: overrides(),
+        rootMarketPriceOverride: props.rootMarketPrice,
+        allowedWorldIds: allowed,
+      },
+      defaultCraftingDataProvider,
+      graph,
+    )
+  })
+
+  const fullScopeUsedWorldCount = createMemo(() => {
+    const base = fullScopeResult()
+    if (!base || !base.ready) return 0
+    const worlds = new Set<number>()
+    for (const item of base.shoppingList) {
+      if (item.buySource === 'market' && item.worldId != null) {
+        worlds.add(item.worldId)
+      }
+    }
+    return worlds.size
+  })
+
+  const computeCrossWorldAnalysis = () => {
+    const base = fullScopeResult()
+    if (!base) {
+      return solveCrossWorldPurchasePlans([], new Map(), candidateWorldIds(), includeNpcShop())
+    }
+    return solveCrossWorldPurchasePlans(
+      base.shoppingList,
+      base.nodes,
+      candidateWorldIds(),
+      includeNpcShop(),
+    )
+  }
 
   const hasExpandedChildNodes = createMemo(() => (craftingResult()?.craftingSteps.length ?? 0) > 1)
   const isFullWidth = () =>
@@ -443,11 +555,11 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
     () => pageUses().length > 0,
   )
 
-  useErrorToast(treeMarket.error, () => Boolean(treePrefetchIds()?.length) && treeMarket.data() !== undefined, treeMarket.refetch)
+  useErrorToast(treeQuery.error, () => Boolean(treePrefetchIds()?.length) && treeMarketData() !== undefined, refetchTreeMarket)
   useErrorToast(usesMarket.error, () => pageUses().length > 0 && usesMarket.data() !== undefined, usesMarket.refetch)
 
   createEffect(on(() => props.refreshTick, () => {
-    if (treePrefetchIds()?.length) treeMarket.refetch()
+    if (treePrefetchIds()?.length) refetchTreeMarket()
     if (pageUses().length > 0) usesMarket.refetch()
   }, { defer: true }))
 
@@ -480,9 +592,9 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
                 itemId={props.itemId}
                 scope={props.scope}
                 result={result()}
-                loading={treeMarket.loading() && treeMarket.data() === undefined}
-                error={treeMarket.error()}
-                onRetry={treeMarket.refetch}
+                loading={treeQuery.loading() && treeMarketData() === undefined}
+                error={treeQuery.error()}
+                onRetry={refetchTreeMarket}
                 isCompactDesktop={isCompactDesktop()}
                 onRequestFullWidth={() => setManualFullWidth(true)}
                 hasUses={hasUses()}
@@ -494,17 +606,23 @@ export function ItemCraftingRelations(props: ItemCraftingRelationsProps) {
                 }}
                 activeTab={activeTab()}
                 onTabChange={handleTabChange}
-                targetCount={targetCount()}
-                onTargetCountChange={setTargetCount}
                 includeCrystals={includeCrystals()}
                 onIncludeCrystalsChange={setIncludeCrystals}
                 includeNpcShop={includeNpcShop()}
                 onIncludeNpcShopChange={setIncludeNpcShop}
+                isMultiWorldScope={isMultiWorldScope()}
+                baseScopeLabel={baseScopeLabel()}
+                candidateWorldCount={candidateWorldIds().length}
+                fullScopeUsedWorldCount={fullScopeUsedWorldCount()}
+                purchaseScope={purchaseScope()}
+                onPurchaseScopeChange={setPurchaseScope}
+                allowedWorldIds={allowedWorldIds()}
+                computeCrossWorldAnalysis={computeCrossWorldAnalysis}
                 overrides={overrides()}
                 onUpdateOverride={updateOverride}
                 onReplaceOverrides={setOverrides}
-                onResetCustomizations={resetCustomizations}
-                hasCustomizations={hasCustomizations()}
+                onResetNodeOverrides={resetNodeOverrides}
+                hasNodeOverrides={hasNodeOverrides()}
               />
             )}
           </Show>

@@ -19,12 +19,15 @@ import {
   getNextToggleCraftMode,
   isCraftingNodeExpanded,
   isItemsLoaded,
+  resolveScopedMarketQualityQuote,
   selectedRegion,
   worldDirectory,
   type CraftingNodeOverride,
+  type CraftingPurchaseScope,
   type CraftingShoppingCategory,
   type CraftingShoppingItem,
   type CraftingTreeResult,
+  type CrossWorldPurchaseAnalysis,
   type EvaluatedCraftingNode,
   type EvaluatedIngredientEdge,
   type MarketQuality,
@@ -35,6 +38,7 @@ import { formatGil } from '../format'
 import { ItemIcon } from '../item-icon'
 import { Skeleton } from '../skeleton'
 import { DcBadge } from '../world-badge'
+import { PurchaseScopePicker } from './crafting-purchase-scope-picker'
 import { CrystalJobPills, MultiRecipePicker, useIsMobile } from './crafting-recipe-picker'
 import { formatTime } from './format'
 import { buildDbAnchorHref } from './source-chips'
@@ -89,14 +93,16 @@ function buildQualityCellData(
   hq: boolean,
   includeNpcShop: boolean,
   quantity: number,
+  allowedWorldIds?: ReadonlySet<number>,
 ): QualityCellData | null {
   if (!node) return null
   if (hq && !node.canBeHq) return null
 
   const dir = worldDirectory()
   const qData = hq ? node.marketData?.hq : node.marketData?.nq
-  const marketPrice = positiveNum(qData?.minListingPrice)
-  const worldId = marketPrice !== undefined ? qData?.minListingWorldId : undefined
+  const quote = resolveScopedMarketQualityQuote(node.marketData, hq ? 'hq' : 'nq', allowedWorldIds)
+  const marketPrice = positiveNum(quote.price)
+  const worldId = marketPrice !== undefined ? quote.worldId : undefined
   const npcPrice = !hq && includeNpcShop ? positiveNum(node.npcUnitPrice) : undefined
   const useNpc = npcPrice !== undefined && (marketPrice === undefined || npcPrice <= marketPrice)
 
@@ -175,17 +181,24 @@ export interface CraftingTreePanelProps {
   onToggleFullWidth: () => void
   activeTab: CraftingPanelTab
   onTabChange: (tab: CraftingPanelTab) => void
-  targetCount: number
-  onTargetCountChange: (count: number) => void
   includeCrystals: boolean
   onIncludeCrystalsChange: (val: boolean) => void
   includeNpcShop: boolean
   onIncludeNpcShopChange: (val: boolean) => void
+  /** 页面顶部范围是否包含多个服务器（仅多服时展示跨服采购策略下拉） */
+  isMultiWorldScope: boolean
+  baseScopeLabel: string
+  candidateWorldCount: number
+  fullScopeUsedWorldCount: number
+  purchaseScope: CraftingPurchaseScope
+  onPurchaseScopeChange: (scope: CraftingPurchaseScope) => void
+  allowedWorldIds?: ReadonlySet<number>
+  computeCrossWorldAnalysis: () => CrossWorldPurchaseAnalysis
   overrides: ReadonlyMap<number, CraftingNodeOverride>
   onUpdateOverride: (itemId: number, patch: Partial<CraftingNodeOverride>) => void
   onReplaceOverrides: (next: ReadonlyMap<number, CraftingNodeOverride>) => void
-  onResetCustomizations: () => void
-  hasCustomizations: boolean
+  onResetNodeOverrides: () => void
+  hasNodeOverrides: boolean
 }
 
 export function CraftingTreePanel(props: CraftingTreePanelProps) {
@@ -260,7 +273,9 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
   }
 
   const handleBulkQuality = (quality: MarketQuality) => {
-    props.onReplaceOverrides(buildBulkQualityOverrides(props.result, quality, props.overrides))
+    props.onReplaceOverrides(
+      buildBulkQualityOverrides(props.result, quality, props.overrides, props.allowedWorldIds),
+    )
   }
 
   // 展平树节点列表：展开态唯一由 isCraftingNodeExpanded(childNode) 决定
@@ -339,7 +354,10 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
   const hasAnyHqCandidate = createMemo(() =>
     props.result.shoppingList.some((item) => {
       const n = props.result.nodes.get(item.itemId)
-      return Boolean(n?.canBeHq && positiveNum(n.marketData?.hq.minListingPrice) !== undefined)
+      return Boolean(
+        n?.canBeHq &&
+        resolveScopedMarketQualityQuote(n.marketData, 'hq', props.allowedWorldIds).price !== null,
+      )
     }),
   )
 
@@ -434,7 +452,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
   const handleCopyShoppingList = async () => {
     const dir = worldDirectory()
     const text = formatShoppingListText(props.result.shoppingList, {
-      title: `${getItemName(props.itemId)} ×${props.targetCount} 采购清单`,
+      title: `${getItemName(props.itemId)} 采购清单`,
       getItemName,
       getWorldName: (id) => dir.worldName(id),
       getDcName: (id) => (dir.isUnifiedWorldId(id) ? null : dir.dcNameById(id)),
@@ -480,8 +498,9 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
     disabled?: boolean
   }) => {
     const knownNonHq = () => Boolean(p.node && isItemsLoaded() && !p.node.canBeHq)
+    const isScopeFiltered = () => Boolean(props.allowedWorldIds)
     const cellData = createMemo(() =>
-      buildQualityCellData(p.node, p.hq, props.includeNpcShop, p.quantity),
+      buildQualityCellData(p.node, p.hq, props.includeNpcShop, p.quantity, props.allowedWorldIds),
     )
     const qualityKey = (): MarketQuality => (p.hq ? 'hq' : 'nq')
     const isSelected = () => {
@@ -536,7 +555,9 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
               title={
                 cellData()
                   ? cellData()!.title
-                  : `当前无 ${p.hq ? 'HQ' : 'NQ'} 挂单（点击切换为 ${p.hq ? 'HQ' : 'NQ'}）`
+                  : isScopeFiltered()
+                    ? `所选采购范围内暂无 ${p.hq ? 'HQ' : 'NQ'} 挂单`
+                    : `当前无 ${p.hq ? 'HQ' : 'NQ'} 挂单（点击切换为 ${p.hq ? 'HQ' : 'NQ'}）`
               }
               onClick={(e: MouseEvent) => {
                 e.stopPropagation()
@@ -557,7 +578,11 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
               </Show>
               <Show
                 when={cellData()}
-                fallback={<span class="text-right opacity-50">—</span>}
+                fallback={
+                  <span class={isScopeFiltered() && (!p.hq || isSelected()) ? 'text-right text-[11px] font-normal text-amber-700/85' : 'text-right opacity-50'}>
+                    {isScopeFiltered() && (!p.hq || isSelected()) ? '无货' : '—'}
+                  </span>
+                }
               >
                 {(entry) => (
                   <>
@@ -727,11 +752,6 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
               <span class="text-[11px] tabular-nums text-muted-foreground">
                 单次产 ×{recipe().yield}
               </span>
-              <Show when={props.scope}>
-                <span class="hidden text-[11px] text-muted-foreground/80 sm:inline">
-                  · 素材按全区最低价估算
-                </span>
-              </Show>
             </div>
 
             <div class="flex flex-wrap items-center gap-2 tabular-nums">
@@ -741,16 +761,11 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
               >
                 <span class="font-medium text-foreground" data-crafting-batch-total>
                   <span class="font-normal text-muted-foreground">
-                    {props.hasCustomizations ? '当前方案约 ' : '最优自搓约 '}
+                    {props.hasNodeOverrides ? '当前方案约 ' : '最优自搓约 '}
                   </span>
                   {formatGil(props.result.batchTotalCost)}
                   <Show when={props.result.batchMissingCount > 0}>+</Show>
                   <span class="ml-0.5 font-normal text-muted-foreground">Gil</span>
-                  <Show when={props.targetCount > 1}>
-                    <span class="ml-1 text-[11px] font-normal text-muted-foreground">
-                      ({formatGil(props.result.batchPerUnitCost)}/件)
-                    </span>
-                  </Show>
                 </span>
 
                 <Show when={rootComparison()}>
@@ -769,8 +784,8 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                           </span>
                         </Show>
                         <Show when={cmp().kind === 'incomplete'}>
-                          <span class="inline-flex h-5 items-center rounded-md border border-border bg-background px-1.5 text-[11px] text-muted-foreground">
-                            含 {(cmp() as { missing: number }).missing} 项缺货
+                          <span class="inline-flex h-5 items-center rounded-md border border-amber-200/90 bg-amber-50/85 px-1.5 text-[11px] font-medium text-amber-800">
+                            含 {(cmp() as { missing: number }).missing} 项{props.allowedWorldIds ? '无货' : '缺货'}
                           </span>
                         </Show>
                         <Show when={cmp().kind === 'no-buy'}>
@@ -820,113 +835,117 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
           </TabsPrimitive.List>
         </TabsPrimitive>
 
-        {/* 克制参数控制条 */}
-        <div class="flex flex-wrap items-center gap-1.5 text-xs">
-          {/* 制作件数步进器 */}
-          <div class="inline-flex h-7 items-center rounded-md border border-border bg-background text-xs">
-            <span class="px-2 text-[11px] text-muted-foreground">件数</span>
-            <ButtonPrimitive
-              type="button"
-              disabled={props.targetCount <= 1}
-              onClick={() => props.onTargetCountChange(Math.max(1, props.targetCount - 1))}
-              aria-label="减少制作件数"
-              class="inline-flex size-6.5 cursor-pointer items-center justify-center border-l border-border text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40"
+        {/* 计价口径偏好（采购范围 + 水晶 + NPC价）与动作按钮分组排布 */}
+        <div class="flex flex-col gap-1.5 text-xs sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
+          {/* 组 1：计价口径偏好（与「按最优恢复」彻底解耦） */}
+          <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="计价口径偏好">
+            <Show when={props.isMultiWorldScope}>
+              <PurchaseScopePicker
+                scope={props.purchaseScope}
+                baseScopeLabel={props.baseScopeLabel}
+                candidateWorldCount={props.candidateWorldCount}
+                ready={ready()}
+                isMobile={isMobile()}
+                usedWorldCount={props.fullScopeUsedWorldCount}
+                computeAnalysis={props.computeCrossWorldAnalysis}
+                onSelect={props.onPurchaseScopeChange}
+              />
+            </Show>
+
+            <Checkbox
+              checked={props.includeCrystals}
+              onChange={props.onIncludeCrystalsChange}
+              data-pref-crystals
+              class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-[11px] font-medium text-muted-foreground transition-colors select-none hover:bg-accent/60 hover:text-foreground focus-within:ring-2 focus-within:ring-ring data-[checked]:text-foreground"
             >
-              −
-            </ButtonPrimitive>
-            <input
-              type="number"
-              min="1"
-              max="999"
-              value={props.targetCount}
-              aria-label="制作件数"
-              onInput={(e) => {
-                const parsed = Number.parseInt(e.currentTarget.value, 10)
-                if (Number.isFinite(parsed) && parsed >= 1) {
-                  props.onTargetCountChange(Math.min(999, parsed))
+              <Checkbox.Input aria-label="计入水晶成本" />
+              <Checkbox.Control
+                class={
+                  'flex size-3.5 shrink-0 items-center justify-center rounded-[3px] border transition-colors ' +
+                  (props.includeCrystals
+                    ? 'border-primary bg-primary text-primary-foreground'
+                    : 'border-muted-foreground/45 bg-background text-transparent')
                 }
-              }}
-              class="h-full w-10 border-x border-border bg-transparent text-center text-xs font-medium tabular-nums text-foreground outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-            />
-            <ButtonPrimitive
-              type="button"
-              disabled={props.targetCount >= 999}
-              onClick={() => props.onTargetCountChange(Math.min(999, props.targetCount + 1))}
-              aria-label="增加制作件数"
-              class="inline-flex size-6.5 cursor-pointer items-center justify-center text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Checkbox.Indicator>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" class="size-2.5" aria-hidden="true">
+                    <path d="m5 12 4 4L19 6" />
+                  </svg>
+                </Checkbox.Indicator>
+              </Checkbox.Control>
+              <Checkbox.Label class="cursor-pointer whitespace-nowrap">水晶</Checkbox.Label>
+            </Checkbox>
+
+            <Checkbox
+              checked={props.includeNpcShop}
+              onChange={props.onIncludeNpcShopChange}
+              data-pref-npc
+              class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-[11px] font-medium text-muted-foreground transition-colors select-none hover:bg-accent/60 hover:text-foreground focus-within:ring-2 focus-within:ring-ring data-[checked]:text-foreground"
             >
-              +
-            </ButtonPrimitive>
+              <Checkbox.Input aria-label="对比 NPC 商店价" />
+              <Checkbox.Control
+                class={
+                  'flex size-3.5 shrink-0 items-center justify-center rounded-[3px] border transition-colors ' +
+                  (props.includeNpcShop
+                    ? 'border-primary bg-primary text-primary-foreground'
+                    : 'border-muted-foreground/45 bg-background text-transparent')
+                }
+              >
+                <Checkbox.Indicator>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" class="size-2.5" aria-hidden="true">
+                    <path d="m5 12 4 4L19 6" />
+                  </svg>
+                </Checkbox.Indicator>
+              </Checkbox.Control>
+              <Checkbox.Label class="cursor-pointer whitespace-nowrap">NPC价</Checkbox.Label>
+            </Checkbox>
           </div>
 
-          <ButtonPrimitive
-            type="button"
-            aria-pressed={props.includeCrystals}
-            onClick={() => props.onIncludeCrystalsChange(!props.includeCrystals)}
-            class={
-              'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ' +
-              (props.includeCrystals
-                ? 'border-border bg-secondary text-foreground'
-                : 'border-border bg-background text-muted-foreground hover:bg-accent')
-            }
-          >
-            <span class={'size-1.5 rounded-full ' + (props.includeCrystals ? 'bg-foreground' : 'bg-muted-foreground/35')} aria-hidden="true" />
-            <span>计入水晶</span>
-          </ButtonPrimitive>
+          {/* 组 2：节点级快捷动作（仅在存在可用动作时渲染，桌面配 1px 细分隔线） */}
+          <Show when={hasAnyHqCandidate() || hasAnyHqBuyLeaf() || (props.activeTab === 'tree' && hasCraftableChildren()) || props.hasNodeOverrides}>
+            <span class="hidden h-4 w-px bg-border/80 sm:inline-block" aria-hidden="true" />
+            <div class="flex flex-wrap items-center gap-1.5">
+              <Show when={hasAnyHqCandidate() || hasAnyHqBuyLeaf()}>
+                <ButtonPrimitive
+                  type="button"
+                  aria-pressed={hasAnyHqBuyLeaf()}
+                  onClick={() => handleBulkQuality(hasAnyHqBuyLeaf() ? 'nq' : 'hq')}
+                  title={hasAnyHqBuyLeaf() ? '将当前直购材料全部切回 NQ' : '将有 HQ 挂单的直购材料优先切为 HQ'}
+                  class={
+                    'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ' +
+                    (hasAnyHqBuyLeaf()
+                      ? 'border-amber-300/80 bg-amber-100/80 text-amber-900'
+                      : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground')
+                  }
+                >
+                  <span>{hasAnyHqBuyLeaf() ? '已切 HQ · 复原 NQ' : '优先 HQ'}</span>
+                </ButtonPrimitive>
+              </Show>
 
-          <ButtonPrimitive
-            type="button"
-            aria-pressed={props.includeNpcShop}
-            onClick={() => props.onIncludeNpcShopChange(!props.includeNpcShop)}
-            class={
-              'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ' +
-              (props.includeNpcShop
-                ? 'border-border bg-secondary text-foreground'
-                : 'border-border bg-background text-muted-foreground hover:bg-accent')
-            }
-          >
-            <span class={'size-1.5 rounded-full ' + (props.includeNpcShop ? 'bg-foreground' : 'bg-muted-foreground/35')} aria-hidden="true" />
-            <span>含 NPC 商店价</span>
-          </ButtonPrimitive>
+              <Show when={props.activeTab === 'tree' && hasCraftableChildren()}>
+                <ButtonPrimitive
+                  type="button"
+                  disabled={!hasExpandedRows()}
+                  onClick={handleCollapseAll}
+                  title="将所有子配方收起为直购（仅保留一级材料）"
+                  class="inline-flex h-7 cursor-pointer items-center rounded-md border border-border bg-background px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  全部收起
+                </ButtonPrimitive>
+              </Show>
 
-          <Show when={hasAnyHqCandidate() || hasAnyHqBuyLeaf()}>
-            <ButtonPrimitive
-              type="button"
-              aria-pressed={hasAnyHqBuyLeaf()}
-              onClick={() => handleBulkQuality(hasAnyHqBuyLeaf() ? 'nq' : 'hq')}
-              title={hasAnyHqBuyLeaf() ? '将当前直购材料全部切回 NQ' : '将有 HQ 挂单的直购材料优先切为 HQ'}
-              class={
-                'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ' +
-                (hasAnyHqBuyLeaf()
-                  ? 'border-amber-300/80 bg-amber-100/80 text-amber-900'
-                  : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground')
-              }
-            >
-              <span>{hasAnyHqBuyLeaf() ? '已切 HQ · 复原 NQ' : '优先 HQ'}</span>
-            </ButtonPrimitive>
-          </Show>
-
-          <Show when={props.activeTab === 'tree' && hasCraftableChildren()}>
-            <ButtonPrimitive
-              type="button"
-              disabled={!hasExpandedRows()}
-              onClick={handleCollapseAll}
-              title="将所有子配方收起为直购（仅保留一级材料）"
-              class="inline-flex h-7 cursor-pointer items-center rounded-md border border-border bg-background px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              全部收起
-            </ButtonPrimitive>
-          </Show>
-
-          <Show when={props.hasCustomizations}>
-            <ButtonPrimitive
-              type="button"
-              onClick={props.onResetCustomizations}
-              title="恢复自动最优展开与默认配置"
-              class="inline-flex h-7 cursor-pointer items-center rounded-md border border-border/70 bg-muted/40 px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              按最优恢复
-            </ButtonPrimitive>
+              <Show when={props.hasNodeOverrides}>
+                <ButtonPrimitive
+                  type="button"
+                  data-reset-overrides
+                  onClick={props.onResetNodeOverrides}
+                  title="仅恢复节点的自动最优展开、默认配方与品质，不改变水晶、NPC价和采购范围"
+                  class="inline-flex h-7 cursor-pointer items-center rounded-md border border-border/70 bg-muted/40 px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  按最优恢复
+                </ButtonPrimitive>
+              </Show>
+            </div>
           </Show>
         </div>
       </div>
@@ -1036,10 +1055,12 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                 const desktopIndentPx = () => (row.depth - 1) * 12
                 const mobileIndentPx = () => Math.min(row.depth - 1, 4) * 10
 
-                const stockCheckbox = (
+                // 工厂函数：Solid.js 为真实 DOM，不可把同一个 JSX 节点同时插入桌面和移动两处容器
+                const renderStockCheckbox = () => (
                   <Checkbox
                     checked={!isDisabled()}
                     onChange={(checked) => props.onUpdateOverride(row.itemId, { disabled: !checked })}
+                    data-row-checkbox={row.itemId}
                     class="inline-flex size-4.5 shrink-0 cursor-pointer items-center justify-center rounded focus-within:ring-2 focus-within:ring-ring"
                   >
                     <Checkbox.Input aria-label={`将 ${itemName()} 计入成本`} />
@@ -1186,7 +1207,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                           </For>
                         </Show>
 
-                        {stockCheckbox}
+                        {renderStockCheckbox()}
                         {expandButton(false)}
 
                         <span
@@ -1351,7 +1372,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
 
                       {/* 第 1 行：[✓] [▸/▾] [图标] 物品名 [复制] ×数量 */}
                       <div class="flex min-w-0 items-center gap-1">
-                        {stockCheckbox}
+                        {renderStockCheckbox()}
                         {expandButton(true)}
                         <A
                           href={buildItemHref(row.itemId, props.scope)}

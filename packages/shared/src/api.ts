@@ -1,5 +1,5 @@
 import { normalizeMarketData, normalizeHistoryData } from './market-normalize'
-import type { DataCenter, World, MarketData, HistoryData, AggregatedItemData } from './types'
+import type { DataCenter, World, MarketData, HistoryData, AggregatedItemData, WorldQualityMinPrices } from './types'
 import { fetchJsonWithTimeout, HttpError } from './async'
 import { canItemBeHq } from './items'
 
@@ -185,4 +185,141 @@ export async function fetchHistoryData(
     signal,
   )
   return normalizeHistoryData(raw)
+}
+
+const CRAFTING_SNAPSHOT_FIELDS = [
+  'itemID',
+  'worldID',
+  'lastUploadTime',
+  'nqSaleVelocity',
+  'hqSaleVelocity',
+  'currentAveragePriceNQ',
+  'currentAveragePriceHQ',
+  'listings.pricePerUnit',
+  'listings.hq',
+  'listings.worldID',
+  'items.itemID',
+  'items.worldID',
+  'items.lastUploadTime',
+  'items.nqSaleVelocity',
+  'items.hqSaleVelocity',
+  'items.currentAveragePriceNQ',
+  'items.currentAveragePriceHQ',
+  'items.listings.pricePerUnit',
+  'items.listings.hq',
+  'items.listings.worldID',
+].join(',')
+
+function extractSnapshotItem(raw: any, fallbackItemId?: number): AggregatedItemData | null {
+  if (!raw || typeof raw !== 'object') return null
+  const itemId = Number(raw.itemID ?? raw.itemId ?? fallbackItemId ?? 0)
+  if (!Number.isSafeInteger(itemId) || itemId <= 0) return null
+
+  const allowHq = canItemBeHq(itemId)
+  const fallbackWorldId =
+    typeof raw.worldID === 'number' && Number.isSafeInteger(raw.worldID) && raw.worldID > 0
+      ? raw.worldID
+      : undefined
+
+  let nqMinPrice: number | undefined
+  let nqMinWorldId: number | undefined
+  let hqMinPrice: number | undefined
+  let hqMinWorldId: number | undefined
+  const worldPrices = new Map<number, WorldQualityMinPrices>()
+
+  const listings = Array.isArray(raw.listings) ? raw.listings : []
+  for (const listing of listings) {
+    const price = Number(listing?.pricePerUnit)
+    if (!Number.isFinite(price) || price <= 0) continue
+    const isHq = Boolean(listing?.hq)
+    if (isHq && !allowHq) continue
+
+    const rawWid = listing?.worldID ?? listing?.worldId ?? fallbackWorldId
+    const worldId =
+      typeof rawWid === 'number' && Number.isSafeInteger(rawWid) && rawWid > 0
+        ? rawWid
+        : undefined
+
+    if (isHq) {
+      if (hqMinPrice === undefined || price < hqMinPrice) {
+        hqMinPrice = price
+        hqMinWorldId = worldId
+      }
+      if (worldId !== undefined) {
+        const entry = worldPrices.get(worldId) ?? {}
+        if (entry.hq === undefined || price < entry.hq) {
+          entry.hq = price
+          worldPrices.set(worldId, entry)
+        }
+      }
+    } else {
+      if (nqMinPrice === undefined || price < nqMinPrice) {
+        nqMinPrice = price
+        nqMinWorldId = worldId
+      }
+      if (worldId !== undefined) {
+        const entry = worldPrices.get(worldId) ?? {}
+        if (entry.nq === undefined || price < entry.nq) {
+          entry.nq = price
+          worldPrices.set(worldId, entry)
+        }
+      }
+    }
+  }
+
+  const posNum = (v: unknown): number | undefined => {
+    const n = Number(v)
+    return Number.isFinite(n) && n > 0 ? n : undefined
+  }
+
+  return {
+    itemId,
+    nq: {
+      minListingPrice: nqMinPrice,
+      minListingWorldId: nqMinWorldId,
+      averageSalePrice: posNum(raw.currentAveragePriceNQ),
+      dailySaleVelocity: posNum(raw.nqSaleVelocity),
+    },
+    hq: allowHq
+      ? {
+          minListingPrice: hqMinPrice,
+          minListingWorldId: hqMinWorldId,
+          averageSalePrice: posNum(raw.currentAveragePriceHQ),
+          dailySaleVelocity: posNum(raw.hqSaleVelocity),
+        }
+      : {},
+    lastUploadTime: posNum(raw.lastUploadTime),
+    worldPrices,
+  }
+}
+
+/**
+ * 批量拉取配方树精简挂单快照（单次请求同时返回全区最低价、销量均值及各服务器最低 NQ/HQ 价），
+ * 供「采购范围 / 跨服方案」在内存中零额外请求完成多服优化与单服切换。
+ */
+export async function fetchCraftingMarketSnapshots(
+  worldDcRegion: string,
+  itemIds: string,
+  signal?: AbortSignal,
+): Promise<AggregatedItemData[]> {
+  // 不传 entries=0（Universalis 在 entries=0 时会把 nqSaleVelocity/hqSaleVelocity 置零），
+  // 仅通过 fields 白名单裁剪 recentHistory 负载，兼顾日均销量与精简体积。
+  const raw: any = await fetchUniversalis(
+    `/api/v2/${encodeURIComponent(worldDcRegion)}/${itemIds}?fields=${CRAFTING_SNAPSHOT_FIELDS}`,
+    '配方行情请求失败',
+    signal,
+  )
+  const results: AggregatedItemData[] = []
+
+  if (raw && typeof raw === 'object' && raw.items && typeof raw.items === 'object') {
+    for (const [key, item] of Object.entries(raw.items)) {
+      const parsed = extractSnapshotItem(item, Number(key))
+      if (parsed) results.push(parsed)
+    }
+  } else {
+    const parsed = extractSnapshotItem(raw)
+    if (parsed) results.push(parsed)
+  }
+
+  return results
 }

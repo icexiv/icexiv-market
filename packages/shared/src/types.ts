@@ -88,6 +88,11 @@ export interface HistoryData {
   stackSizeHistogramHQ: Record<string, number>
 }
 
+export interface WorldQualityMinPrices {
+  nq?: number
+  hq?: number
+}
+
 export interface AggregatedItemData {
   itemId: number
   nq: {
@@ -109,4 +114,6 @@ export interface AggregatedItemData {
     dailySaleVelocity?: number
   }
   lastUploadTime?: number
+  /** 可选：当前查询范围内按服务器 ID 索引的 NQ/HQ 最低挂单价（供跨服采购方案求解与服务器过滤复用） */
+  worldPrices?: ReadonlyMap<number, WorldQualityMinPrices>
 }

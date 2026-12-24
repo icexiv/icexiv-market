@@ -117,7 +117,7 @@ export interface CraftingTreeOptions {
   targetCount?: number
   /** 根节点比价品质（用于计算较直购省多少），默认 'nq' */
   rootQuality?: MarketQuality
-  /** 是否计入水晶成本与采购清单，默认 true */
+  /** 是否计入水晶成本与采购清单，默认 false */
   includeCrystals?: boolean
   /** 是否对比无限制 NPC 金币商店价，默认 true */
   includeNpcShop?: boolean
@@ -127,6 +127,11 @@ export interface CraftingTreeOptions {
   overrides?: ReadonlyMap<number, CraftingNodeOverride>
   /** 可选根节点实时市场直购价覆盖（如详情页单服/当前范围的实时最低价） */
   rootMarketPriceOverride?: { nq?: number | null; hq?: number | null }
+  /**
+   * 可选：限定材料板子采购的允许服务器 ID 集合（如「最多 2 服」或「指定单服」）。
+   * 未传表示使用当前查询范围全部服务器；NPC 商店价不受服务器限制始终生效。
+   */
+  allowedWorldIds?: ReadonlySet<number>
   maxDepth?: number
   maxNodes?: number
 }
@@ -561,6 +566,49 @@ function compareEvaluatedRecipes(a: EvaluatedRecipe, b: EvaluatedRecipe): number
   return a.recipe.id - b.recipe.id
 }
 
+/**
+ * 在给定的服务器集合约束下解析单个物品某品质的最低板子报价。
+ * - `allowedWorldIds` 未指定时直接读取全范围聚合最低价；
+ * - `allowedWorldIds` 指定时优先从 `marketData.worldPrices` 扫描允许服中的最低价，
+ *   若无 `worldPrices` 仅在聚合最低价所属服务器落入集合时返回，否则返回 null（无货）。
+ */
+export function resolveScopedMarketQualityQuote(
+  marketData: AggregatedItemData | undefined,
+  quality: MarketQuality,
+  allowedWorldIds?: ReadonlySet<number>,
+): { price: number | null; worldId?: number } {
+  if (!marketData) return { price: null }
+  const qData = quality === 'hq' ? marketData.hq : marketData.nq
+
+  if (!allowedWorldIds) {
+    const price = positivePrice(qData?.minListingPrice)
+    return { price, worldId: price !== null ? qData?.minListingWorldId : undefined }
+  }
+
+  if (allowedWorldIds.size === 0) return { price: null }
+
+  if (marketData.worldPrices) {
+    let bestPrice: number | null = null
+    let bestWorldId: number | undefined
+    for (const worldId of allowedWorldIds) {
+      const entry = marketData.worldPrices.get(worldId)
+      const p = positivePrice(quality === 'hq' ? entry?.hq : entry?.nq)
+      if (p !== null && (bestPrice === null || p < bestPrice || (p === bestPrice && (bestWorldId === undefined || worldId < bestWorldId)))) {
+        bestPrice = p
+        bestWorldId = worldId
+      }
+    }
+    return { price: bestPrice, worldId: bestWorldId }
+  }
+
+  const price = positivePrice(qData?.minListingPrice)
+  const worldId = qData?.minListingWorldId
+  if (price !== null && worldId !== undefined && allowedWorldIds.has(worldId)) {
+    return { price, worldId }
+  }
+  return { price: null }
+}
+
 function resolveDirectBuy(
   itemId: number,
   quality: MarketQuality,
@@ -570,6 +618,7 @@ function resolveDirectBuy(
   includeRestrictedNpc: boolean,
   rootItemId: number,
   rootMarketPriceOverride?: { nq?: number | null; hq?: number | null },
+  allowedWorldIds?: ReadonlySet<number>,
 ): {
   marketUnitPrice: number | null
   marketWorldId?: number
@@ -580,9 +629,14 @@ function resolveDirectBuy(
   marketData?: AggregatedItemData
 } {
   const marketData = prices?.get(itemId)
-  const qData = quality === 'hq' ? marketData?.hq : marketData?.nq
-  let marketUnitPrice = positivePrice(qData?.minListingPrice)
-  const marketWorldId = marketUnitPrice !== null ? qData?.minListingWorldId : undefined
+  // 根节点比价始终参照页面顶部范围（不因材料采购范围收缩而改变成品直购参考价）
+  const quote = resolveScopedMarketQualityQuote(
+    marketData,
+    quality,
+    itemId === rootItemId ? undefined : allowedWorldIds,
+  )
+  let marketUnitPrice = quote.price
+  const marketWorldId = quote.worldId
 
   if (itemId === rootItemId && rootMarketPriceOverride) {
     const overrideVal = quality === 'hq' ? rootMarketPriceOverride.hq : rootMarketPriceOverride.nq
@@ -644,10 +698,11 @@ export function evaluateCraftingTree(
 ): CraftingTreeResult {
   const targetCount = Math.max(1, Math.floor(Number.isFinite(options.targetCount) ? (options.targetCount as number) : 1))
   const rootQuality = options.rootQuality ?? 'nq'
-  const includeCrystals = options.includeCrystals !== false
+  const includeCrystals = options.includeCrystals === true
   const includeNpcShop = options.includeNpcShop !== false
   const includeRestrictedNpc = options.includeRestrictedNpc === true
   const overrides = options.overrides
+  const allowedWorldIds = options.allowedWorldIds
   const ready = prices !== undefined
 
   const graph =
@@ -685,6 +740,7 @@ export function evaluateCraftingTree(
       includeRestrictedNpc,
       rootItemId,
       options.rootMarketPriceOverride,
+      allowedWorldIds,
     )
 
     const graphRecipes = graphNode?.recipes ?? []
@@ -736,6 +792,7 @@ export function evaluateCraftingTree(
               includeRestrictedNpc,
               rootItemId,
               options.rootMarketPriceOverride,
+              allowedWorldIds,
             )
             const unitCost = ready ? cycleBuy.buyUnitPrice : null
             const subtotalCost = unitCost !== null ? unitCost * edge.quantity : null
@@ -1069,6 +1126,7 @@ export function evaluateCraftingTree(
           includeRestrictedNpc,
           rootItemId,
           options.rootMarketPriceOverride,
+          allowedWorldIds,
         )
 
     const unitPrice = buyInfo.buyUnitPrice
@@ -1202,6 +1260,7 @@ export function buildBulkQualityOverrides(
   result: Pick<CraftingTreeResult, 'rootItemId' | 'nodes'>,
   quality: MarketQuality,
   existing?: ReadonlyMap<number, CraftingNodeOverride>,
+  allowedWorldIds?: ReadonlySet<number>,
 ): Map<number, CraftingNodeOverride> {
   const next = new Map<number, CraftingNodeOverride>(existing)
   for (const [itemId, node] of result.nodes) {
@@ -1224,8 +1283,8 @@ export function buildBulkQualityOverrides(
     }
 
     if (!node.canBeHq || node.decision !== 'buy') continue
-    const hqPrice = positivePrice(node.marketData?.hq.minListingPrice)
-    if (hqPrice === null) continue
+    const hqQuote = resolveScopedMarketQualityQuote(node.marketData, 'hq', allowedWorldIds)
+    if (hqQuote.price === null) continue
     const prev = next.get(itemId) ?? {}
     next.set(itemId, {
       ...prev,
@@ -1234,6 +1293,326 @@ export function buildBulkQualityOverrides(
     })
   }
   return next
+}
+
+export type CraftingPurchaseScope =
+  | { kind: 'all' }
+  | { kind: 'limit'; maxWorlds: 1 | 2 | 3; worldIds: readonly number[] }
+  | { kind: 'world'; worldId: number }
+
+export interface CrossWorldPlanSummary {
+  id: string
+  kind: 'all' | 'limit' | 'world'
+  maxWorlds?: 1 | 2 | 3
+  /** 锁定的候选服务器集合（单服为 1 个，跨服上限为实际最优使用的 <= K 个，全区为全部实际涉及服） */
+  worldIds: readonly number[]
+  /** 实际产生板子采购的服务器列表（按采购金额降序） */
+  usedWorldIds: readonly number[]
+  totalCost: number
+  coveredCount: number
+  missingCount: number
+  /** 相对全区最低的差价；若缺货数高于全区最低则为 null（界面优先标明缺 N 项） */
+  deltaFromAll: number | null
+  isSameAsAll: boolean
+}
+
+export interface CrossWorldPurchaseAnalysis {
+  all: CrossWorldPlanSummary
+  /** 跨服上限策略：最多 3 服 → 最多 2 服 → 单服买齐最优 */
+  limitPlans: readonly CrossWorldPlanSummary[]
+  /** 范围内全部服务器按「全部有货优先 → 缺货数升序 → 总价升序」排序 */
+  singleWorlds: readonly CrossWorldPlanSummary[]
+  totalLeafCount: number
+}
+
+interface LeafPricingRow {
+  itemId: number
+  quantity: number
+  npcUnit: number | null
+  preferredWorldId?: number
+  worldPrices: ReadonlyMap<number, number>
+}
+
+function buildLeafPricingRows(
+  shoppingList: readonly CraftingShoppingItem[],
+  nodes: ReadonlyMap<number, EvaluatedCraftingNode>,
+  candidateWorldSet: ReadonlySet<number>,
+  includeNpcShop: boolean,
+): LeafPricingRow[] {
+  const rows: LeafPricingRow[] = []
+  for (const item of shoppingList) {
+    if (item.quantity <= 0) continue
+    const node = nodes.get(item.itemId)
+    const npcUnit =
+      includeNpcShop && item.quality === 'nq'
+        ? positivePrice(node?.npcUnitPrice)
+        : null
+    const worldPrices = new Map<number, number>()
+    const rawMap = node?.marketData?.worldPrices
+    if (rawMap) {
+      for (const [wid, entry] of rawMap) {
+        if (candidateWorldSet.size > 0 && !candidateWorldSet.has(wid)) continue
+        const p = positivePrice(item.quality === 'hq' ? entry.hq : entry.nq)
+        if (p !== null) worldPrices.set(wid, p)
+      }
+    } else if (item.buySource === 'market' && item.unitPrice !== null && item.worldId !== undefined) {
+      if (candidateWorldSet.size === 0 || candidateWorldSet.has(item.worldId)) {
+        worldPrices.set(item.worldId, item.unitPrice)
+      }
+    }
+    rows.push({
+      itemId: item.itemId,
+      quantity: item.quantity,
+      npcUnit,
+      preferredWorldId: item.buySource === 'market' ? item.worldId : undefined,
+      worldPrices,
+    })
+  }
+  return rows
+}
+
+function evaluateWorldSet(
+  rows: readonly LeafPricingRow[],
+  worldIds: readonly number[],
+): {
+  totalCost: number
+  coveredCount: number
+  missingCount: number
+  usedWorldIds: number[]
+} {
+  let totalCost = 0
+  let coveredCount = 0
+  let missingCount = 0
+  const worldSpend = new Map<number, number>()
+
+  for (const row of rows) {
+    let bestPrice: number | null = row.npcUnit
+    let bestWorldId: number | null = null
+
+    for (const wid of worldIds) {
+      const p = row.worldPrices.get(wid)
+      if (p === undefined) continue
+      const betterTie =
+        p === bestPrice &&
+        bestWorldId !== null &&
+        (wid === row.preferredWorldId || (bestWorldId !== row.preferredWorldId && wid < bestWorldId))
+      if (bestPrice === null || p < bestPrice || betterTie) {
+        bestPrice = p
+        bestWorldId = wid
+      }
+    }
+
+    if (bestPrice === null) {
+      missingCount++
+    } else {
+      coveredCount++
+      const lineTotal = bestPrice * row.quantity
+      totalCost += lineTotal
+      if (bestWorldId !== null) {
+        worldSpend.set(bestWorldId, (worldSpend.get(bestWorldId) ?? 0) + lineTotal)
+      }
+    }
+  }
+
+  const usedWorldIds = Array.from(worldSpend.entries())
+    .sort((a, b) => b[1] - a[1] || a[0] - b[0])
+    .map(([wid]) => wid)
+
+  return { totalCost, coveredCount, missingCount, usedWorldIds }
+}
+
+function isBetterEval(
+  a: { coveredCount: number; totalCost: number },
+  b: { coveredCount: number; totalCost: number },
+): boolean {
+  if (a.coveredCount !== b.coveredCount) return a.coveredCount > b.coveredCount
+  return a.totalCost < b.totalCost
+}
+
+function solveBestKWorlds(
+  rows: readonly LeafPricingRow[],
+  activeCandidateWorlds: readonly number[],
+  k: number,
+  seedWorldId: number,
+): {
+  totalCost: number
+  coveredCount: number
+  missingCount: number
+  usedWorldIds: number[]
+} {
+  const selected: number[] = [seedWorldId]
+  let current = evaluateWorldSet(rows, selected)
+
+  // Phase 1: 覆盖数优先 + 边际省钱最大贪心扩张
+  while (selected.length < k) {
+    let bestCand: number | null = null
+    let bestEval = current
+    for (const wid of activeCandidateWorlds) {
+      if (selected.includes(wid)) continue
+      const candidateEval = evaluateWorldSet(rows, [...selected, wid])
+      if (isBetterEval(candidateEval, bestEval)) {
+        bestEval = candidateEval
+        bestCand = wid
+      }
+    }
+    if (bestCand === null) break
+    selected.push(bestCand)
+    current = bestEval
+  }
+
+  // Phase 2: 1-swap 局部替换优化（28 服 × 30 项耗时 < 1ms）
+  for (let round = 0; round < 4; round++) {
+    let improved = false
+    for (let i = 0; i < selected.length; i++) {
+      let bestSwapWorld: number | null = null
+      let bestSwapEval = current
+      for (const wid of activeCandidateWorlds) {
+        if (selected.includes(wid)) continue
+        const trial = selected.slice()
+        trial[i] = wid
+        const trialEval = evaluateWorldSet(rows, trial)
+        if (isBetterEval(trialEval, bestSwapEval)) {
+          bestSwapEval = trialEval
+          bestSwapWorld = wid
+        }
+      }
+      if (bestSwapWorld !== null) {
+        selected[i] = bestSwapWorld
+        current = bestSwapEval
+        improved = true
+      }
+    }
+    if (!improved) break
+  }
+
+  return current
+}
+
+/**
+ * 纯函数跨服采购方案求解器（零额外 API 请求，基于已加载的各服最低挂单价在内存中毫秒级求解）：
+ * 1. 计算全区最低（不限跨服）基线与实际涉及服务器数；
+ * 2. 按「全部有货优先 → 缺货数升序 → 总价升序」评估范围内全部单服；
+ * 3. 当全区涉及服务器数 > 1 / > 2 / > 3 时，采用覆盖数优先贪心 + 1-swap 局部优化求解 K=1/2/3 最优组合。
+ */
+export function solveCrossWorldPurchasePlans(
+  shoppingList: readonly CraftingShoppingItem[],
+  nodes: ReadonlyMap<number, EvaluatedCraftingNode>,
+  candidateWorldIds: readonly number[],
+  includeNpcShop = true,
+): CrossWorldPurchaseAnalysis {
+  const uniqueCandidates = Array.from(new Set(candidateWorldIds.filter((id) => Number.isSafeInteger(id) && id > 0)))
+  const candidateSet = new Set<number>(uniqueCandidates)
+  const rows = buildLeafPricingRows(shoppingList, nodes, candidateSet, includeNpcShop)
+
+  if (uniqueCandidates.length === 0) {
+    const discovered = new Set<number>()
+    for (const row of rows) {
+      for (const wid of row.worldPrices.keys()) discovered.add(wid)
+    }
+    uniqueCandidates.push(...Array.from(discovered).sort((a, b) => a - b))
+  }
+
+  const allEval = evaluateWorldSet(rows, uniqueCandidates)
+  const allPlan: CrossWorldPlanSummary = {
+    id: 'all',
+    kind: 'all',
+    worldIds: allEval.usedWorldIds,
+    usedWorldIds: allEval.usedWorldIds,
+    totalCost: allEval.totalCost,
+    coveredCount: allEval.coveredCount,
+    missingCount: allEval.missingCount,
+    deltaFromAll: 0,
+    isSameAsAll: true,
+  }
+
+  const makeDelta = (ev: { missingCount: number; totalCost: number }): { deltaFromAll: number | null; isSameAsAll: boolean } => {
+    if (ev.missingCount > allEval.missingCount) {
+      return { deltaFromAll: null, isSameAsAll: false }
+    }
+    const delta = Math.max(0, Math.round(ev.totalCost - allEval.totalCost))
+    return { deltaFromAll: delta, isSameAsAll: delta === 0 }
+  }
+
+  const singleWorlds: CrossWorldPlanSummary[] = uniqueCandidates
+    .map((wid) => {
+      const ev = evaluateWorldSet(rows, [wid])
+      const { deltaFromAll, isSameAsAll } = makeDelta(ev)
+      return {
+        id: `world:${wid}`,
+        kind: 'world' as const,
+        worldIds: [wid],
+        usedWorldIds: ev.usedWorldIds.length ? ev.usedWorldIds : [wid],
+        totalCost: ev.totalCost,
+        coveredCount: ev.coveredCount,
+        missingCount: ev.missingCount,
+        deltaFromAll,
+        isSameAsAll,
+      }
+    })
+    .sort((a, b) => {
+      if (a.missingCount !== b.missingCount) return a.missingCount - b.missingCount
+      if (a.totalCost !== b.totalCost) return a.totalCost - b.totalCost
+      return (a.worldIds[0] ?? 0) - (b.worldIds[0] ?? 0)
+    })
+
+  const activeWorlds = uniqueCandidates.filter((wid) => rows.some((r) => r.worldPrices.has(wid)))
+  const limitPlans: CrossWorldPlanSummary[] = []
+  const fullWorldCount = allEval.usedWorldIds.length
+
+  if (fullWorldCount > 3 && activeWorlds.length > 0 && singleWorlds.length > 0) {
+    const seed = singleWorlds[0]!.worldIds[0]!
+    const ev3 = solveBestKWorlds(rows, activeWorlds, 3, seed)
+    const { deltaFromAll, isSameAsAll } = makeDelta(ev3)
+    const ids = ev3.usedWorldIds.length ? ev3.usedWorldIds : [seed]
+    limitPlans.push({
+      id: 'limit:3',
+      kind: 'limit',
+      maxWorlds: 3,
+      worldIds: ids,
+      usedWorldIds: ids,
+      totalCost: ev3.totalCost,
+      coveredCount: ev3.coveredCount,
+      missingCount: ev3.missingCount,
+      deltaFromAll,
+      isSameAsAll,
+    })
+  }
+
+  if (fullWorldCount > 2 && activeWorlds.length > 0 && singleWorlds.length > 0) {
+    const seed = singleWorlds[0]!.worldIds[0]!
+    const ev2 = solveBestKWorlds(rows, activeWorlds, 2, seed)
+    const { deltaFromAll, isSameAsAll } = makeDelta(ev2)
+    const ids = ev2.usedWorldIds.length ? ev2.usedWorldIds : [seed]
+    limitPlans.push({
+      id: 'limit:2',
+      kind: 'limit',
+      maxWorlds: 2,
+      worldIds: ids,
+      usedWorldIds: ids,
+      totalCost: ev2.totalCost,
+      coveredCount: ev2.coveredCount,
+      missingCount: ev2.missingCount,
+      deltaFromAll,
+      isSameAsAll,
+    })
+  }
+
+  if (fullWorldCount > 1 && singleWorlds.length > 0) {
+    const bestSingle = singleWorlds[0]!
+    limitPlans.push({
+      ...bestSingle,
+      id: 'limit:1',
+      kind: 'limit',
+      maxWorlds: 1,
+    })
+  }
+
+  return {
+    all: allPlan,
+    limitPlans,
+    singleWorlds,
+    totalLeafCount: rows.length,
+  }
 }
 
 export interface FormatShoppingListOptions {
