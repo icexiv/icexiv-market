@@ -17,6 +17,10 @@ import {
   type ItemSources,
 } from '../packages/shared/src/item-relations'
 import type { AggregatedItemData } from '../packages/shared/src/types'
+import {
+  buildSourceTagEntries,
+  computeSingleRowVisibleCount,
+} from '../packages/ui/src/item-report/meta-cloud-layout'
 
 const SAMPLE_RECIPES: Record<string, readonly CompactRecipe[]> = {
   5057: [
@@ -231,5 +235,102 @@ describe('item-relations', () => {
       expect(match[0]).not.toContain('<CopyButton')
     }
     expect(panelSrc).toMatch(/<\/A>\s*<CopyButton\b/)
+  })
+
+  test('flattens multi-job crafting recipes into individual source tags and dynamically folds only on real width overflow', () => {
+    // 1. #52641 损毁的水道部件：3 条同构制作配方（刻木/制革/裁衣）应全部作为独立标签，不再捏成「制作 ×3」+「+2 项」
+    const entries = buildSourceTagEntries({
+      itemId: 52641,
+      sources: null,
+      recipes: [
+        { id: 38246, job: 0, level: 100, stars: 4, yield: 1, ingredients: [[1, 1]] },
+        { id: 38250, job: 4, level: 100, stars: 4, yield: 1, ingredients: [[1, 1]] },
+        { id: 38251, job: 5, level: 100, stars: 4, yield: 1, ingredients: [[1, 1]] },
+      ],
+    })
+    expect(entries).toHaveLength(3)
+    expect(entries.map((e) => e.label)).toEqual([
+      '刻木匠 Lv.100★★★★',
+      '制革匠 Lv.100★★★★',
+      '裁衣匠 Lv.100★★★★',
+    ])
+    expect(entries.map((e) => e.href)).toEqual([
+      'https://db.icexiv.top/items/52641.html#recipe-38246',
+      'https://db.icexiv.top/items/52641.html#recipe-38250',
+      'https://db.icexiv.top/items/52641.html#recipe-38251',
+    ])
+    expect(entries.some((e) => e.label.includes('制作 ×'))).toBe(false)
+
+    // 2. 宽屏放得下全部标签 -> overflowCount === 0，不显示折叠按钮
+    const threeWidths = [155, 155, 155] // 总宽 465 + 12 = 477px
+    expect(
+      computeSingleRowVisibleCount({
+        containerWidth: 1170,
+        chipWidths: threeWidths,
+        totalCount: 3,
+        gap: 6,
+        moreButtonWidth: 68,
+      }),
+    ).toBe(3)
+
+    // 5 项来源在宽屏完全放得下 -> 全部显示，0 折叠
+    const fiveWidths = [72, 94, 94, 88, 128] // 总宽 476 + 24 = 500px
+    expect(
+      computeSingleRowVisibleCount({
+        containerWidth: 1170,
+        chipWidths: fiveWidths,
+        totalCount: 5,
+        gap: 6,
+        moreButtonWidth: 68,
+      }),
+    ).toBe(5)
+
+    // 3. 真正超出时：预留「+N 项 ▾」与 gap 后尽可能铺满，且严格不超出容器宽度
+    const tenWidths = Array.from({ length: 10 }, () => 120)
+    const visDesktop = computeSingleRowVisibleCount({
+      containerWidth: 600,
+      chipWidths: tenWidths,
+      totalCount: 10,
+      gap: 6,
+      moreButtonWidth: 74,
+    })
+    // 可用给标签 = 600 - 74 - 6 = 520；4 个标签 = 4*120 + 3*6 = 498 <= 520；5 个 = 624 > 520
+    expect(visDesktop).toBe(4)
+    expect(visDesktop + (10 - visDesktop)).toBe(10)
+    expect(visDesktop * 120 + (visDesktop - 1) * 6 + 6 + 74).toBeLessThanOrEqual(600)
+
+    // 4. 移动端 330px 放不下 3 条 155px 配方 -> 只能放下 1 条 + 「+2 项 ▾」
+    const visMobile3 = computeSingleRowVisibleCount({
+      containerWidth: 330,
+      chipWidths: threeWidths,
+      totalCount: 3,
+      gap: 6,
+      moreButtonWidth: 68,
+    })
+    // 可用 = 330 - 68 - 6 = 256；1 个=155 <= 256；2 个=316 > 256
+    expect(visMobile3).toBe(1)
+
+    // 5. 超窄屏（连第 1 个标签 + 按钮都超宽）仍至少保留 1 项（由 CSS 截断防溢出），且保留折叠入口
+    expect(
+      computeSingleRowVisibleCount({
+        containerWidth: 180,
+        chipWidths: [200, 140, 140],
+        totalCount: 3,
+        gap: 6,
+        moreButtonWidth: 68,
+      }),
+    ).toBe(1)
+
+    // 6. 超大列表（如火之碎晶 721 项用途，仅测量前 24 项）也能精确算出 visibleCount 与 overflowCount
+    const bigVis = computeSingleRowVisibleCount({
+      containerWidth: 1170,
+      chipWidths: Array.from({ length: 24 }, () => 130),
+      totalCount: 721,
+      gap: 6,
+      moreButtonWidth: 82,
+    })
+    // 可用 = 1170 - 82 - 6 = 1082；8 个 = 8*130 + 7*6 = 1082 <= 1082；9 个 = 1218 > 1082
+    expect(bigVis).toBe(8)
+    expect(721 - bigVis).toBe(713)
   })
 })

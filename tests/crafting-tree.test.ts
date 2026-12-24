@@ -740,6 +740,10 @@ describe('crafting-tree engine', () => {
       new URL('../packages/ui/src/item-report/source-chips.tsx', import.meta.url),
       'utf-8',
     )
+    const metaLayoutSrc = readFileSync(
+      new URL('../packages/ui/src/item-report/meta-cloud-layout.ts', import.meta.url),
+      'utf-8',
+    )
     const viewSrc = readFileSync(
       new URL('../packages/ui/src/item-report/view.tsx', import.meta.url),
       'utf-8',
@@ -767,22 +771,29 @@ describe('crafting-tree engine', () => {
     expect(relationsSrc).not.toContain('CompactRelationRow')
     expect(relationsSrc).not.toContain('可用于合成')
     expect(relationsSrc).not.toContain('manualFullWidth')
-    expect(sourceChipsSrc).toContain('data-meta-row="sources"')
-    expect(sourceChipsSrc).toContain('data-meta-row="uses"')
+    expect(sourceChipsSrc).toContain('data-meta-row={props.kind}')
+    expect(sourceChipsSrc).toContain('kind="sources"')
+    expect(sourceChipsSrc).toContain('kind="uses"')
     expect(sourceChipsSrc).toContain('data-meta-more={props.kind}')
     expect(sourceChipsSrc).toContain('data-meta-popover={props.kind}')
-    expect(sourceChipsSrc).toContain('source-shop_gil')
-    expect(sourceChipsSrc).toContain('source-shop_exchange')
-    expect(sourceChipsSrc).toContain('source-quest')
-    expect(sourceChipsSrc).toContain('source-gathering')
-    expect(sourceChipsSrc).toContain('source-fishing')
-    expect(sourceChipsSrc).toContain('source-retainer')
-    expect(sourceChipsSrc).toContain('source-company_craft')
-    expect(sourceChipsSrc).toContain('source-leve')
-    expect(sourceChipsSrc).toContain('source-recipe')
-    expect(sourceChipsSrc).toContain('buildDbItemHref')
+    expect(metaLayoutSrc).toContain('source-shop_gil')
+    expect(metaLayoutSrc).toContain('source-shop_exchange')
+    expect(metaLayoutSrc).toContain('source-quest')
+    expect(metaLayoutSrc).toContain('source-gathering')
+    expect(metaLayoutSrc).toContain('source-fishing')
+    expect(metaLayoutSrc).toContain('source-retainer')
+    expect(metaLayoutSrc).toContain('source-company_craft')
+    expect(metaLayoutSrc).toContain('source-leve')
+    expect(metaLayoutSrc).toContain('recipe-${r.id}')
+    expect(metaLayoutSrc).toContain('buildDbItemHref')
     expect(sourceChipsSrc).toContain('flex-nowrap')
     expect(sourceChipsSrc).toContain('target="_blank"')
+    // 动态宽度折叠：去掉固定条数上限与「制作 ×N」伪折叠
+    expect(sourceChipsSrc).toContain('computeSingleRowVisibleCount')
+    expect(sourceChipsSrc).toContain('ResizeObserver')
+    expect(sourceChipsSrc).not.toContain('DESKTOP_INLINE_LIMIT')
+    expect(sourceChipsSrc).not.toContain('MOBILE_INLINE_LIMIT')
+    expect(metaLayoutSrc).not.toContain('recipes-summary')
 
     // 3. 统一固定位置「展开自搓 / 收起直购」胶囊，不再有分裂的旧版双按钮
     expect(panelSrc).toContain('data-craft-mode-toggle={row.itemId}')
