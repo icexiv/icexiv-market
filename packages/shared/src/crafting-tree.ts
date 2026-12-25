@@ -469,6 +469,19 @@ export function buildCraftingGraph(
 }
 
 /**
+ * 收集配方 DAG 中涉及的全部物品 ID（含根节点及所有递归材料，受 maxDepth / maxNodes 上限保护，≤200 项）。
+ * 适用于离线报表构建（如 sakura-bot 打包 report.crafting.items 与批量拉取 snapshots）。
+ */
+export function collectCraftingItemIds(
+  rootItemId: number,
+  getRecipes: (itemId: number) => readonly CompactRecipe[],
+  options?: BuildCraftingGraphOptions,
+): number[] {
+  const graph = buildCraftingGraph(rootItemId, getRecipes, options)
+  return collectCraftingPrefetchIds(graph, undefined, graph.maxNodes)
+}
+
+/**
  * 收集预取聚合行情所需的物品 ID（默认上限 100，匹配 Universalis /aggregated 上限）：
  * 1. 优先沿主树（当前选中或首条配方）BFS 收集全量节点；
  * 2. 再补充各节点备选配方的直接材料 ID，实现切换配方零等待；

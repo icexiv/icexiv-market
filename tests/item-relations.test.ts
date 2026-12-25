@@ -228,13 +228,17 @@ describe('item-relations', () => {
     expect(panelSrc).toContain("import { CopyButton } from '../copy-button'")
     expect(panelSrc).toContain('<CopyButton')
 
-    // CopyButton must sit as a sibling after </A>, never nested inside <A>...</A>
-    const linkMatches = [...panelSrc.matchAll(/<A\b[\s\S]*?<\/A>/g)]
+    // CopyButton must sit as a sibling after </ItemNameLink> (never nested inside <A> or <ItemNameLink>)
+    const linkMatches = [...panelSrc.matchAll(/<(?:A|ItemNameLink)\b[\s\S]*?<\/(?:A|ItemNameLink)>/g)]
     expect(linkMatches.length).toBeGreaterThan(0)
     for (const match of linkMatches) {
       expect(match[0]).not.toContain('<CopyButton')
     }
-    expect(panelSrc).toMatch(/<\/A>\s*<CopyButton\b/)
+    expect(panelSrc).toMatch(/<\/ItemNameLink>\s*(?:<Show\s+when=\{interactive\(\)\}>\s*)?<CopyButton\b/)
+
+    // Static screenshot mode (interactive=false) must never mount @solidjs/router <A> outside ItemNameLink
+    const routerAnchorMatches = [...panelSrc.matchAll(/<A\b/g)]
+    expect(routerAnchorMatches).toHaveLength(1)
   })
 
   test('flattens multi-job crafting recipes into individual source tags and dynamically folds only on real width overflow', () => {

@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { normalizeItemReport, computeItemStats } from '../packages/shared/src/item-report'
+import {
+  normalizeItemReport,
+  computeItemStats,
+  parseReportViewMode,
+  evaluateReportCrafting,
+  type ItemReportData,
+} from '../packages/shared/src/item-report'
+import { collectCraftingItemIds } from '../packages/shared/src/crafting-tree'
+import { CRAFTING_SNAPSHOT_FIELDS } from '../packages/shared/src/api'
 import { createWorldDirectory } from '../packages/shared/src/world-directory'
 import { makeReport, fixtureNow } from './fixtures/item-report'
 
@@ -91,4 +99,124 @@ test('non-HQ item statistics ignore impossible HQ listings and velocity', () => 
   assert.equal(stats.hqMinListing, null)
   assert.equal(stats.hqVelocity, 0)
   assert.equal(stats.listingCount, 24)
+})
+
+test('parseReportViewMode defaults to overview and recognizes craft case-insensitively', () => {
+  assert.equal(parseReportViewMode(null), 'overview')
+  assert.equal(parseReportViewMode(undefined), 'overview')
+  assert.equal(parseReportViewMode(''), 'overview')
+  assert.equal(parseReportViewMode('overview'), 'overview')
+  assert.equal(parseReportViewMode('unknown'), 'overview')
+  assert.equal(parseReportViewMode('craft'), 'craft')
+  assert.equal(parseReportViewMode('CRAFT'), 'craft')
+})
+
+test('ItemReportData.crafting normalizes RawMarketProfileRecipe tuples, JSON worldPrices, and evaluates DAG offline without global store', () => {
+  const wire: ItemReportData = {
+    ...makeReport(),
+    itemId: 50001,
+    item: { name: '测试成品', icon: 10001, canBeHq: true },
+    market: { ...makeReport().market, itemID: 50001 },
+    history: { ...makeReport().history, itemID: 50001 },
+    crafting: {
+      items: {
+        50001: {
+          name: '测试成品',
+          icon: 10001,
+          canBeHq: true,
+          // [id, job, level, yield, ingredients, stars?]
+          recipes: [[90001, 1, 100, 1, [[50002, 2], [50003, 1], [8, 4]], 2]],
+        },
+        50002: {
+          name: '测试半成品',
+          icon: 10002,
+          canBeHq: true,
+          recipes: [[90002, 1, 98, 2, [[50004, 3]]]],
+        },
+        50003: {
+          name: 'NPC 商店材料',
+          icon: 10003,
+          canBeHq: false,
+          sources: { gilShop: { price: 120 } },
+        },
+        50004: {
+          name: '基础矿石',
+          icon: 10004,
+          canBeHq: false,
+        },
+        8: {
+          name: '火之水晶',
+          icon: 20001,
+          canBeHq: false,
+        },
+      },
+      snapshots: [
+        {
+          itemId: 50002,
+          nq: { minListingPrice: 900, minListingWorldId: 1167, dailySaleVelocity: 25 },
+          hq: { minListingPrice: 1200, minListingWorldId: 1177 },
+          worldPrices: { '1167': { nq: 900 }, '1177': { hq: 1200 } },
+        },
+        {
+          itemId: 50003,
+          // 板子比 NPC 贵，且带脏 HQ 数据，应自动丢弃 HQ 并优先选用 NPC 120 Gil
+          nq: { minListingPrice: 500, minListingWorldId: 1167 },
+          hq: { minListingPrice: 999, minListingWorldId: 1167 },
+        },
+        {
+          itemId: 50004,
+          nq: { minListingPrice: 100, minListingWorldId: 1177, dailySaleVelocity: 300 },
+          hq: {},
+          worldPrices: { '1177': { nq: 100 } },
+        },
+        {
+          itemId: 8,
+          nq: { minListingPrice: 50, minListingWorldId: 1167 },
+          hq: {},
+        },
+      ],
+    },
+  }
+
+  const normalized = normalizeItemReport(wire)
+  assert.ok(normalized.crafting)
+  assert.equal(normalized.crafting.includeCrystals, false)
+  assert.equal(normalized.crafting.includeNpcShop, true)
+  // JSON plain object worldPrices normalized to Map<number, WorldQualityMinPrices>
+  assert.equal(normalized.crafting.snapshots.get(50002)?.worldPrices?.get(1167)?.nq, 900)
+  // Non-HQ item's impossible HQ price is stripped
+  assert.deepEqual(normalized.crafting.snapshots.get(50003)?.hq, {})
+
+  // Evaluate completely offline without populating global item-relations store
+  const result = evaluateReportCrafting(normalized, 'hq', { nq: 4000, hq: 5000 })
+  assert.ok(result)
+  assert.equal(result.ready, true)
+  // 50002: buy 2×900=1800 vs craft 1×(3×100=300 for yield 2) => DP expands 50002 (craft)!
+  assert.equal(result.nodes.get(50002)?.decision, 'craft')
+  // 50003: NPC 120 < market 500 => buy from NPC
+  assert.equal(result.nodes.get(50003)?.buySource, 'npc')
+  assert.equal(result.nodes.get(50003)?.buyUnitPrice, 120)
+  // Total batch cost = 3×100 (50004) + 1×120 (50003 NPC) = 420 (crystals excluded by default)
+  assert.equal(result.batchTotalCost, 420)
+  assert.equal(result.batchMissingCount, 0)
+  assert.equal(result.craftingSteps.length, 2)
+  assert.equal(result.shoppingList.length, 2)
+
+  // Missing crafting or no recipes returns null
+  const withoutCrafting = normalizeItemReport(makeReport())
+  assert.equal(evaluateReportCrafting(withoutCrafting, 'hq'), null)
+
+  // Malformed crafting throws clear error
+  assert.throws(() => normalizeItemReport({ ...makeReport(), crafting: { items: null, snapshots: [] } }))
+})
+
+test('collectCraftingItemIds collects full DAG item IDs and exports CRAFTING_SNAPSHOT_FIELDS', () => {
+  const recipes = new Map<number, { id: number; job: number; level: number; yield: number; ingredients: [number, number][] }[]>([
+    [100, [{ id: 1, job: 0, level: 90, yield: 1, ingredients: [[101, 2], [102, 1]] }]],
+    [101, [{ id: 2, job: 1, level: 88, yield: 1, ingredients: [[103, 3]] }]],
+  ])
+  const ids = collectCraftingItemIds(100, (id) => recipes.get(id) ?? [])
+  assert.deepEqual(ids, [100, 101, 102, 103])
+  assert.ok(CRAFTING_SNAPSHOT_FIELDS.includes('listings.pricePerUnit'))
+  assert.ok(CRAFTING_SNAPSHOT_FIELDS.includes('items.listings.worldID'))
 })

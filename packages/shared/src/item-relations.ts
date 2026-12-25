@@ -451,6 +451,66 @@ function decodeFlagOrCount(raw: unknown): number | undefined {
 const KNOWN_RAW_SOURCE_KEYS = new Set(['g', 'e', 'q', 'ga', 'fi', 'rt', 'lv', 'cc', 'd'])
 
 /**
+ * 将单条 profiles/market.json `r` 元组（或已解码的 CompactRecipe 对象）解码为 CompactRecipe。
+ * 无效条目返回 null。
+ */
+export function decodeRawMarketProfileRecipe(
+  raw: RawMarketProfileRecipe | CompactRecipe | unknown,
+): CompactRecipe | null {
+  if (Array.isArray(raw)) {
+    if (raw.length < 5) return null
+    const [id, job, level, yieldCount, rawIngs, stars] = raw
+    if (!Number.isSafeInteger(id) || id <= 0 || !Array.isArray(rawIngs)) return null
+    const ingredients: RecipeIngredient[] = []
+    for (const pair of rawIngs) {
+      if (Array.isArray(pair) && pair.length >= 2 && Number(pair[0]) > 0 && Number(pair[1]) > 0) {
+        ingredients.push([Number(pair[0]), Number(pair[1])])
+      }
+    }
+    return {
+      id: Number(id),
+      job: Number(job),
+      level: Number(level) || 0,
+      ...(stars && Number(stars) > 0 ? { stars: Number(stars) } : {}),
+      yield: Math.max(1, Number(yieldCount) || 1),
+      ingredients,
+    }
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Partial<CompactRecipe>
+    if (!Number.isSafeInteger(obj.id) || (obj.id ?? 0) <= 0 || !Array.isArray(obj.ingredients)) return null
+    const ingredients: RecipeIngredient[] = []
+    for (const pair of obj.ingredients) {
+      if (Array.isArray(pair) && pair.length >= 2 && Number(pair[0]) > 0 && Number(pair[1]) > 0) {
+        ingredients.push([Number(pair[0]), Number(pair[1])])
+      }
+    }
+    return {
+      id: Number(obj.id),
+      job: Number(obj.job ?? 0),
+      level: Number(obj.level ?? 0) || 0,
+      ...(obj.stars && Number(obj.stars) > 0 ? { stars: Number(obj.stars) } : {}),
+      yield: Math.max(1, Number(obj.yield ?? 1) || 1),
+      ingredients,
+    }
+  }
+  return null
+}
+
+/** 批量解码 profiles/market.json `r` 配方列表（兼容元组与已解码对象）。 */
+export function decodeRawMarketProfileRecipes(
+  rawList: readonly (RawMarketProfileRecipe | CompactRecipe)[] | undefined,
+): CompactRecipe[] {
+  if (!Array.isArray(rawList) || rawList.length === 0) return []
+  const decoded: CompactRecipe[] = []
+  for (const raw of rawList) {
+    const recipe = decodeRawMarketProfileRecipe(raw)
+    if (recipe) decoded.push(recipe)
+  }
+  return decoded
+}
+
+/**
  * 从扩展版 profiles/market.json 解码配方、来源与额外用途映射。
  * 兼容旧版 payload（无 `r`/`s`/`u` 字段时返回 `hasData: false`），并前向兼容未来增量来源/用途键。
  */
@@ -473,26 +533,7 @@ export function decodeMarketProfileRelations(
 
     if (Array.isArray(entry.r) && entry.r.length > 0) {
       hasData = true
-      const decoded: CompactRecipe[] = []
-      for (const raw of entry.r) {
-        if (!Array.isArray(raw) || raw.length < 5) continue
-        const [id, job, level, yieldCount, rawIngs, stars] = raw
-        if (!Number.isSafeInteger(id) || id <= 0 || !Array.isArray(rawIngs)) continue
-        const ingredients: RecipeIngredient[] = []
-        for (const pair of rawIngs) {
-          if (Array.isArray(pair) && pair.length >= 2 && Number(pair[0]) > 0 && Number(pair[1]) > 0) {
-            ingredients.push([Number(pair[0]), Number(pair[1])])
-          }
-        }
-        decoded.push({
-          id: Number(id),
-          job: Number(job),
-          level: Number(level) || 0,
-          ...(stars && Number(stars) > 0 ? { stars: Number(stars) } : {}),
-          yield: Math.max(1, Number(yieldCount) || 1),
-          ingredients,
-        })
-      }
+      const decoded = decodeRawMarketProfileRecipes(entry.r)
       if (decoded.length > 0) recipesByResult.set(itemId, decoded)
     }
 

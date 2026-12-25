@@ -187,7 +187,7 @@ export async function fetchHistoryData(
   return normalizeHistoryData(raw)
 }
 
-const CRAFTING_SNAPSHOT_FIELDS = [
+export const CRAFTING_SNAPSHOT_FIELDS = [
   'itemID',
   'worldID',
   'lastUploadTime',

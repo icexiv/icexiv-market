@@ -95,7 +95,9 @@ export function CrystalJobPills(props: {
   node: EvaluatedCraftingNode
   onSelectRecipe: (recipeId: number) => void
   compact?: boolean
+  resolveItemName?: (itemId: number) => string
 }) {
+  const resolveName = (id: number) => props.resolveItemName?.(id) ?? getItemName(id)
   const selectedId = () => props.node.selectedRecipe?.recipe.id
   const bestId = () => props.node.bestRecipe?.recipe.id
 
@@ -103,7 +105,7 @@ export function CrystalJobPills(props: {
     <span
       class="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-muted/65 p-0.5"
       role="group"
-      aria-label={`${getItemName(props.node.itemId)} 可选制作职业`}
+      aria-label={`${resolveName(props.node.itemId)} 可选制作职业`}
     >
       <For each={props.node.evaluatedRecipes}>
         {(entry) => {
@@ -168,7 +170,11 @@ export function RecipeOptionList(props: {
   ready: boolean
   onSelect: (recipeId: number) => void
   touchFriendly?: boolean
+  resolveItemName?: (itemId: number) => string
+  resolveItemIconUrl?: (itemId: number) => string[]
 }) {
+  const resolveName = (id: number) => props.resolveItemName?.(id) ?? getItemName(id)
+  const resolveIconUrl = (id: number) => props.resolveItemIconUrl?.(id) ?? getItemIconUrl(id)
   const selectedId = () => props.node.selectedRecipe?.recipe.id
   const recipes = () => props.node.rankedRecipes
   const bestUnitCost = createMemo(() => {
@@ -231,8 +237,8 @@ export function RecipeOptionList(props: {
                   <For each={diffIngs()}>
                     {([ingId, qty]) => (
                       <span class="inline-flex items-center gap-1 truncate">
-                        <ItemIcon urls={getItemIconUrl(ingId)} class="size-3.5 shrink-0 rounded-[2px]" />
-                        <span class="truncate">{getItemName(ingId)}</span>
+                        <ItemIcon urls={resolveIconUrl(ingId)} class="size-3.5 shrink-0 rounded-[2px]" />
+                        <span class="truncate">{resolveName(ingId)}</span>
                         <span class="tabular-nums">×{qty}</span>
                       </span>
                     )}
@@ -294,7 +300,11 @@ export function MultiRecipePicker(props: {
   onSelectRecipe: (recipeId: number) => void
   labelOverride?: string
   triggerClass?: string
+  resolveItemName?: (itemId: number) => string
+  resolveItemIconUrl?: (itemId: number) => string[]
 }) {
+  const resolveName = (id: number) => props.resolveItemName?.(id) ?? getItemName(id)
+  const resolveIconUrl = (id: number) => props.resolveItemIconUrl?.(id) ?? getItemIconUrl(id)
   const [open, setOpen] = createSignal(false)
 
   const totalCount = () => props.node.rankedRecipes.length
@@ -366,7 +376,7 @@ export function MultiRecipePicker(props: {
             type="button"
             class={baseTriggerClass()}
             onClick={(e: MouseEvent) => e.stopPropagation()}
-            aria-label={`选择 ${getItemName(props.node.itemId)} 的制作配方（当前：${selectedJobName()}，第 ${selectedIndex()}/${totalCount()} 个）`}
+            aria-label={`选择 ${resolveName(props.node.itemId)} 的制作配方（当前：${selectedJobName()}，第 ${selectedIndex()}/${totalCount()} 个）`}
             title={`${selectedJobName()} · 共 ${totalCount()} 个不同材料配方，点击对比切换`}
           >
             {triggerContent()}
@@ -379,9 +389,9 @@ export function MultiRecipePicker(props: {
             >
               <div class="flex items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-2">
                 <div class="flex min-w-0 items-center gap-1.5">
-                  <ItemIcon urls={getItemIconUrl(props.node.itemId)} class="size-4.5 shrink-0 rounded-xs" />
+                  <ItemIcon urls={resolveIconUrl(props.node.itemId)} class="size-4.5 shrink-0 rounded-xs" />
                   <Popover.Title class="truncate text-xs font-semibold text-foreground">
-                    {getItemName(props.node.itemId)}
+                    {resolveName(props.node.itemId)}
                   </Popover.Title>
                   <span class="shrink-0 text-[11px] text-muted-foreground">
                     {totalCount()} 配方
@@ -394,6 +404,8 @@ export function MultiRecipePicker(props: {
                   node={props.node}
                   ready={props.ready}
                   onSelect={handleSelect}
+                  resolveItemName={props.resolveItemName}
+                  resolveItemIconUrl={props.resolveItemIconUrl}
                 />
               </div>
             </Popover.Content>
@@ -407,7 +419,7 @@ export function MultiRecipePicker(props: {
           type="button"
           class={baseTriggerClass()}
           onClick={(e: MouseEvent) => e.stopPropagation()}
-          aria-label={`选择 ${getItemName(props.node.itemId)} 的制作配方（当前：${selectedJobName()}，第 ${selectedIndex()}/${totalCount()} 个）`}
+          aria-label={`选择 ${resolveName(props.node.itemId)} 的制作配方（当前：${selectedJobName()}，第 ${selectedIndex()}/${totalCount()} 个）`}
           title={`${selectedJobName()} · 共 ${totalCount()} 个不同材料配方，点击对比切换`}
         >
           {triggerContent()}
@@ -426,10 +438,10 @@ export function MultiRecipePicker(props: {
               </div>
               <div class="flex items-center justify-between gap-2 border-b border-border px-4 pt-1 pb-2.5">
                 <div class="flex min-w-0 items-center gap-2">
-                  <ItemIcon urls={getItemIconUrl(props.node.itemId)} class="size-5 shrink-0 rounded-xs" />
+                  <ItemIcon urls={resolveIconUrl(props.node.itemId)} class="size-5 shrink-0 rounded-xs" />
                   <div class="min-w-0">
                     <Dialog.Title class="truncate text-sm font-semibold text-foreground">
-                      切换配方 · {getItemName(props.node.itemId)}
+                      切换配方 · {resolveName(props.node.itemId)}
                     </Dialog.Title>
                     <Dialog.Description class="text-[11px] text-muted-foreground">
                       共 {totalCount()} 条候选配方，按实时单件成本升序排列
@@ -452,6 +464,8 @@ export function MultiRecipePicker(props: {
                   ready={props.ready}
                   onSelect={handleSelect}
                   touchFriendly
+                  resolveItemName={props.resolveItemName}
+                  resolveItemIconUrl={props.resolveItemIconUrl}
                 />
               </div>
             </Dialog.Content>

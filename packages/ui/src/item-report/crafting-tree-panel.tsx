@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, Show, type JSX } from 'solid-js'
 import { A } from '@solidjs/router'
 import { Root as ButtonPrimitive } from '@kobalte/core/button'
 import { Checkbox } from '@kobalte/core/checkbox'
@@ -31,6 +31,7 @@ import {
   type EvaluatedCraftingNode,
   type EvaluatedIngredientEdge,
   type MarketQuality,
+  type WorldDirectory,
 } from '@xiv-market/shared'
 import { Button } from '../button'
 import { CopyButton } from '../copy-button'
@@ -94,12 +95,13 @@ function buildQualityCellData(
   hq: boolean,
   includeNpcShop: boolean,
   quantity: number,
-  allowedWorldIds?: ReadonlySet<number>,
+  allowedWorldIds: ReadonlySet<number> | undefined,
+  dir: WorldDirectory,
+  fallbackRegion: string,
 ): QualityCellData | null {
   if (!node) return null
   if (hq && !node.canBeHq) return null
 
-  const dir = worldDirectory()
   const qData = hq ? node.marketData?.hq : node.marketData?.nq
   const quote = resolveScopedMarketQualityQuote(node.marketData, hq ? 'hq' : 'nq', allowedWorldIds)
   const marketPrice = positiveNum(quote.price)
@@ -113,7 +115,7 @@ function buildQualityCellData(
   const dcName = !useNpc && worldId != null ? dir.dcNameById(worldId) : null
   const worldName = !useNpc && worldId != null ? dir.worldName(worldId) : null
   const region = !useNpc && worldId != null ? dir.regionById(worldId) : null
-  const unified = region ? dir.isUnifiedScopeRegion(region) : dir.isUnifiedScopeRegion(selectedRegion())
+  const unified = region ? dir.isUnifiedScopeRegion(region) : dir.isUnifiedScopeRegion(fallbackRegion)
   const legacyLabel = unified && worldName ? getLegacyChinaDcLabel(worldName) : null
   const locationPart = useNpc
     ? (marketPrice !== undefined ? `NPC 商店（板子 ${formatGil(marketPrice)} Gil）` : 'NPC 金币商店')
@@ -281,36 +283,71 @@ export interface CraftingTreePanelProps {
   itemId: number
   scope?: string
   result: CraftingTreeResult
-  loading: boolean
-  error: string | null
-  onRetry: () => void
+  /** 网页端为 true（完整交互）；截图端为 false（零 Router 依赖、隐藏交互控件、纯静态呈现） */
+  interactive?: boolean
+  /** 为 true 时强制使用宽屏左右双列（左递归成本树 + 右采购清单），不受媒体查询断点影响 */
+  forceWideLayout?: boolean
+  /** 离线报表注入的服务器目录；省略时回落全局 worldDirectory() */
+  worldDirectory?: WorldDirectory
+  /** 离线报表注入的物品名解析；省略时回落全局 getItemName() */
+  resolveItemName?: (itemId: number) => string
+  /** 离线报表注入的物品图标 URL 解析；省略时回落全局 getItemIconUrl() */
+  resolveItemIconUrl?: (itemId: number) => string[]
+  loading?: boolean
+  error?: string | null
+  onRetry?: () => void
   includeCrystals: boolean
-  onIncludeCrystalsChange: (val: boolean) => void
+  onIncludeCrystalsChange?: (val: boolean) => void
   includeNpcShop: boolean
-  onIncludeNpcShopChange: (val: boolean) => void
+  onIncludeNpcShopChange?: (val: boolean) => void
   /** 页面顶部范围是否包含多个服务器（仅多服时展示跨服采购策略下拉） */
-  isMultiWorldScope: boolean
-  baseScopeLabel: string
-  candidateWorldCount: number
-  fullScopeUsedWorldCount: number
-  purchaseScope: CraftingPurchaseScope
-  onPurchaseScopeChange: (scope: CraftingPurchaseScope) => void
+  isMultiWorldScope?: boolean
+  baseScopeLabel?: string
+  candidateWorldCount?: number
+  fullScopeUsedWorldCount?: number
+  purchaseScope?: CraftingPurchaseScope
+  onPurchaseScopeChange?: (scope: CraftingPurchaseScope) => void
   allowedWorldIds?: ReadonlySet<number>
-  computeCrossWorldAnalysis: () => CrossWorldPurchaseAnalysis
-  overrides: ReadonlyMap<number, CraftingNodeOverride>
-  onUpdateOverride: (itemId: number, patch: Partial<CraftingNodeOverride>) => void
-  onReplaceOverrides: (next: ReadonlyMap<number, CraftingNodeOverride>) => void
-  onResetNodeOverrides: () => void
-  hasNodeOverrides: boolean
+  computeCrossWorldAnalysis?: () => CrossWorldPurchaseAnalysis
+  overrides?: ReadonlyMap<number, CraftingNodeOverride>
+  onUpdateOverride?: (itemId: number, patch: Partial<CraftingNodeOverride>) => void
+  onReplaceOverrides?: (next: ReadonlyMap<number, CraftingNodeOverride>) => void
+  onResetNodeOverrides?: () => void
+  hasNodeOverrides?: boolean
 }
 
+const EMPTY_OVERRIDES: ReadonlyMap<number, CraftingNodeOverride> = new Map()
+
 export function CraftingTreePanel(props: CraftingTreePanelProps) {
-  const isMobile = useIsMobile()
-  const isWideDesktop = useIsWideDesktop()
+  const interactive = () => props.interactive !== false
+  const forceWide = () => Boolean(props.forceWideLayout)
+  const mediaIsMobile = useIsMobile()
+  const mediaIsWideDesktop = useIsWideDesktop()
+  const isMobile = () => (forceWide() ? false : mediaIsMobile())
+  const isWideDesktop = () => (forceWide() ? true : mediaIsWideDesktop())
+  const dir = () => props.worldDirectory ?? worldDirectory()
+  const fallbackRegion = () => props.scope ?? selectedRegion()
+  const resolveName = (id: number) => props.resolveItemName?.(id) ?? getItemName(id)
+  const resolveIconUrl = (id: number) => props.resolveItemIconUrl?.(id) ?? getItemIconUrl(id)
+  const itemsMetadataReady = () => props.resolveItemName !== undefined || isItemsLoaded()
+  const iconLoading = (): 'lazy' | 'eager' => (interactive() ? 'lazy' : 'eager')
+  const currentOverrides = () => props.overrides ?? EMPTY_OVERRIDES
+
   const [narrowTab, setNarrowTab] = createSignal<CraftingPanelTab>('tree')
   const [checkedShopping, setCheckedShopping] = createSignal<ReadonlySet<number>>(new Set())
   const [groupByWorld, setGroupByWorld] = createSignal(false)
   const [copiedAll, setCopiedAll] = createSignal(false)
+
+  const ItemNameLink = (p: { href: string; class: string; children: JSX.Element }) => (
+    <Show
+      when={interactive()}
+      fallback={<span class={p.class}>{p.children}</span>}
+    >
+      <A href={p.href} class={p.class}>
+        {p.children}
+      </A>
+    </Show>
+  )
 
   createEffect(() => {
     props.itemId
@@ -344,13 +381,13 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
 
   // 统一心智模型：「展开 = 自搓，收起 = 直购」
   const handleToggleNodeCraft = (node: EvaluatedCraftingNode) => {
-    props.onUpdateOverride(node.itemId, { mode: getNextToggleCraftMode(node) })
+    props.onUpdateOverride?.(node.itemId, { mode: getNextToggleCraftMode(node) })
   }
 
   // 单行切换 NQ / HQ：对于处于收起直购态的可制作节点同步保持 mode: 'buy'，防止切 HQ 后买价升高触发意外自动展开
   const handleSelectNodeQuality = (node: EvaluatedCraftingNode, quality: MarketQuality) => {
     const targetQuality: MarketQuality = quality === 'hq' && node.canBeHq ? 'hq' : 'nq'
-    props.onUpdateOverride(node.itemId, {
+    props.onUpdateOverride?.(node.itemId, {
       disabled: false,
       quality: targetQuality,
       ...(node.hasRecipes && node.decision === 'buy' ? { mode: 'buy' } : {}),
@@ -358,12 +395,12 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
   }
 
   const handleCollapseAll = () => {
-    props.onReplaceOverrides(buildCollapseAllOverrides(props.result, props.overrides))
+    props.onReplaceOverrides?.(buildCollapseAllOverrides(props.result, currentOverrides()))
   }
 
   const handleBulkQuality = (quality: MarketQuality) => {
-    props.onReplaceOverrides(
-      buildBulkQualityOverrides(props.result, quality, props.overrides, props.allowedWorldIds),
+    props.onReplaceOverrides?.(
+      buildBulkQualityOverrides(props.result, quality, currentOverrides(), props.allowedWorldIds),
     )
   }
 
@@ -479,7 +516,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
   // 采购清单分组视图
   const groupedShopping = createMemo(() => {
     const items = props.result.shoppingList
-    const dir = worldDirectory()
+    const currentDir = dir()
     if (!groupByWorld()) {
       const sections: { key: string; label: string; category: CraftingShoppingCategory; items: CraftingShoppingItem[]; subtotal: number }[] = [
         { key: 'market', label: '市场板子', category: 'market', items: [], subtotal: 0 },
@@ -503,12 +540,12 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
         npc.push(item)
         continue
       }
-      const worldName = item.worldId != null ? dir.worldName(item.worldId) : null
+      const worldName = item.worldId != null ? currentDir.worldName(item.worldId) : null
       if (!worldName) {
         unknown.push(item)
         continue
       }
-      const dcName = item.worldId != null && !dir.isUnifiedWorldId(item.worldId) ? dir.dcNameById(item.worldId) : null
+      const dcName = item.worldId != null && !currentDir.isUnifiedWorldId(item.worldId) ? currentDir.dcNameById(item.worldId) : null
       const key = `world:${item.worldId}`
       const group = byWorld.get(key) ?? { key, label: worldName, dcName, items: [], subtotal: 0 }
       group.items.push(item)
@@ -539,12 +576,12 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
   })
 
   const handleCopyShoppingList = async () => {
-    const dir = worldDirectory()
+    const currentDir = dir()
     const text = formatShoppingListText(props.result.shoppingList, {
-      title: `${getItemName(props.itemId)} 采购清单`,
-      getItemName,
-      getWorldName: (id) => dir.worldName(id),
-      getDcName: (id) => (dir.isUnifiedWorldId(id) ? null : dir.dcNameById(id)),
+      title: `${resolveName(props.itemId)} 采购清单`,
+      getItemName: resolveName,
+      getWorldName: (id) => currentDir.worldName(id),
+      getDcName: (id) => (currentDir.isUnifiedWorldId(id) ? null : currentDir.dcNameById(id)),
       groupByWorld: groupByWorld(),
     })
     try {
@@ -576,10 +613,10 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
     mobile?: boolean
     disabled?: boolean
   }) => {
-    const knownNonHq = () => Boolean(p.node && isItemsLoaded() && !p.node.canBeHq)
+    const knownNonHq = () => Boolean(p.node && itemsMetadataReady() && !p.node.canBeHq)
     const isScopeFiltered = () => Boolean(props.allowedWorldIds)
     const cellData = createMemo(() =>
-      buildQualityCellData(p.node, p.hq, props.includeNpcShop, p.quantity, props.allowedWorldIds),
+      buildQualityCellData(p.node, p.hq, props.includeNpcShop, p.quantity, props.allowedWorldIds, dir(), fallbackRegion()),
     )
     const qualityKey = (): MarketQuality => (p.hq ? 'hq' : 'nq')
     const isSelected = () => {
@@ -595,10 +632,77 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
           ? 'bg-amber-100/80 text-amber-900 ring-1 ring-amber-300/75 font-semibold'
           : 'bg-secondary text-foreground ring-1 ring-border font-semibold'
       }
+      if (!interactive()) {
+        return p.mobile
+          ? 'bg-muted/40 text-muted-foreground ring-1 ring-border/55'
+          : 'text-muted-foreground/75'
+      }
       return p.mobile
         ? 'bg-muted/45 text-muted-foreground ring-1 ring-border/60 hover:bg-accent hover:text-foreground'
         : 'text-muted-foreground/80 hover:bg-accent hover:text-foreground'
     }
+
+    const renderCellInner = () => (
+      <>
+        <Show when={p.mobile}>
+          <span class={`text-[10px] font-medium ${p.hq ? (isSelected() ? 'text-amber-900' : 'text-amber-700') : 'opacity-75'}`}>
+            {p.hq ? 'HQ' : 'NQ'}
+          </span>
+        </Show>
+        <Show
+          when={cellData()}
+          fallback={
+            <span class={isScopeFiltered() && (!p.hq || isSelected()) ? 'text-right text-[11px] font-normal text-amber-700/85' : 'text-right opacity-50'}>
+              {isScopeFiltered() && (!p.hq || isSelected()) ? '无货' : '—'}
+            </span>
+          }
+        >
+          {(entry) => (
+            <>
+              <span class="whitespace-nowrap text-right">{formatGil(entry().price)}</span>
+              <Show
+                when={entry().isNpc}
+                fallback={
+                  <Show
+                    when={entry().unified}
+                    fallback={
+                      <Show when={entry().dcName} fallback={<span class="hidden size-3.5 sm:inline-block" aria-hidden="true" />}>
+                        {(dc) => <DcBadge dcName={dc()} class="size-3.5 border-transparent text-[9px] opacity-85" />}
+                      </Show>
+                    }
+                  >
+                    <Show when={entry().worldName}>
+                      {(world) => (
+                        <span
+                          class={
+                            'truncate text-[10px] font-normal leading-tight ' +
+                            (p.mobile ? 'max-w-16 ' : 'max-w-14 ') +
+                            (isSelected() ? 'opacity-75' : 'text-muted-foreground/75')
+                          }
+                        >
+                          {world()}
+                        </span>
+                      )}
+                    </Show>
+                  </Show>
+                }
+              >
+                <span
+                  class={
+                    'rounded px-1 text-[9px] font-medium leading-tight ' +
+                    (isSelected()
+                      ? 'bg-background/70 text-foreground/80'
+                      : 'bg-muted text-muted-foreground')
+                  }
+                >
+                  NPC
+                </span>
+              </Show>
+            </>
+          )}
+        </Show>
+      </>
+    )
 
     return (
       <Show
@@ -625,89 +729,52 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
           }
         >
           <span class={p.mobile ? 'inline-flex items-center' : `inline-flex items-center justify-end sm:w-full ${p.hq ? 'sm:pl-2' : ''}`}>
-            <ButtonPrimitive
-              type="button"
-              data-quality-btn={p.hq ? 'hq' : 'nq'}
-              data-item-id={p.node?.itemId}
-              aria-pressed={isSelected()}
-              aria-label={`选择 ${p.node ? getItemName(p.node.itemId) : ''} ${p.hq ? 'HQ' : 'NQ'} 价格计入汇总`}
-              title={
-                cellData()
-                  ? cellData()!.title
-                  : isScopeFiltered()
-                    ? `所选采购范围内暂无 ${p.hq ? 'HQ' : 'NQ'} 挂单`
-                    : `当前无 ${p.hq ? 'HQ' : 'NQ'} 挂单（点击切换为 ${p.hq ? 'HQ' : 'NQ'}）`
-              }
-              onClick={(e: MouseEvent) => {
-                e.stopPropagation()
-                if (p.node) handleSelectNodeQuality(p.node, qualityKey())
-              }}
-              class={
-                'inline-flex cursor-pointer items-center gap-1 rounded tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ' +
-                (p.mobile
-                  ? 'min-h-6 px-1.5 py-0.5 text-[11px] '
-                  : 'justify-end px-1.5 py-0.5 text-xs sm:w-full ') +
-                buttonToneClass()
+            <Show
+              when={interactive()}
+              fallback={
+                <span
+                  data-quality-cell={p.hq ? 'hq' : 'nq'}
+                  data-selected={isSelected() ? 'true' : 'false'}
+                  class={
+                    'inline-flex items-center gap-1 rounded tabular-nums ' +
+                    (p.mobile
+                      ? 'min-h-6 px-1.5 py-0.5 text-[11px] '
+                      : 'justify-end px-1.5 py-0.5 text-xs sm:w-full ') +
+                    buttonToneClass()
+                  }
+                >
+                  {renderCellInner()}
+                </span>
               }
             >
-              <Show when={p.mobile}>
-                <span class={`text-[10px] font-medium ${p.hq ? (isSelected() ? 'text-amber-900' : 'text-amber-700') : 'opacity-75'}`}>
-                  {p.hq ? 'HQ' : 'NQ'}
-                </span>
-              </Show>
-              <Show
-                when={cellData()}
-                fallback={
-                  <span class={isScopeFiltered() && (!p.hq || isSelected()) ? 'text-right text-[11px] font-normal text-amber-700/85' : 'text-right opacity-50'}>
-                    {isScopeFiltered() && (!p.hq || isSelected()) ? '无货' : '—'}
-                  </span>
+              <ButtonPrimitive
+                type="button"
+                data-quality-btn={p.hq ? 'hq' : 'nq'}
+                data-item-id={p.node?.itemId}
+                aria-pressed={isSelected()}
+                aria-label={`选择 ${p.node ? resolveName(p.node.itemId) : ''} ${p.hq ? 'HQ' : 'NQ'} 价格计入汇总`}
+                title={
+                  cellData()
+                    ? cellData()!.title
+                    : isScopeFiltered()
+                      ? `所选采购范围内暂无 ${p.hq ? 'HQ' : 'NQ'} 挂单`
+                      : `当前无 ${p.hq ? 'HQ' : 'NQ'} 挂单（点击切换为 ${p.hq ? 'HQ' : 'NQ'}）`
+                }
+                onClick={(e: MouseEvent) => {
+                  e.stopPropagation()
+                  if (p.node) handleSelectNodeQuality(p.node, qualityKey())
+                }}
+                class={
+                  'inline-flex cursor-pointer items-center gap-1 rounded tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ' +
+                  (p.mobile
+                    ? 'min-h-6 px-1.5 py-0.5 text-[11px] '
+                    : 'justify-end px-1.5 py-0.5 text-xs sm:w-full ') +
+                  buttonToneClass()
                 }
               >
-                {(entry) => (
-                  <>
-                    <span class="whitespace-nowrap text-right">{formatGil(entry().price)}</span>
-                    <Show
-                      when={entry().isNpc}
-                      fallback={
-                        <Show
-                          when={entry().unified}
-                          fallback={
-                            <Show when={entry().dcName} fallback={<span class="hidden size-3.5 sm:inline-block" aria-hidden="true" />}>
-                              {(dc) => <DcBadge dcName={dc()} class="size-3.5 border-transparent text-[9px] opacity-85" />}
-                            </Show>
-                          }
-                        >
-                          <Show when={entry().worldName}>
-                            {(world) => (
-                              <span
-                                class={
-                                  'truncate text-[10px] font-normal leading-tight ' +
-                                  (p.mobile ? 'max-w-16 ' : 'max-w-14 ') +
-                                  (isSelected() ? 'opacity-75' : 'text-muted-foreground/75')
-                                }
-                              >
-                                {world()}
-                              </span>
-                            )}
-                          </Show>
-                        </Show>
-                      }
-                    >
-                      <span
-                        class={
-                          'rounded px-1 text-[9px] font-medium leading-tight ' +
-                          (isSelected()
-                            ? 'bg-background/70 text-foreground/80'
-                            : 'bg-muted text-muted-foreground')
-                        }
-                      >
-                        NPC
-                      </span>
-                    </Show>
-                  </>
-                )}
-              </Show>
-            </ButtonPrimitive>
+                {renderCellInner()}
+              </ButtonPrimitive>
+            </Show>
           </span>
         </Show>
       </Show>
@@ -725,10 +792,10 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
   }) => {
     const isScopeFiltered = () => Boolean(props.allowedWorldIds)
     const nqData = createMemo(() =>
-      buildQualityCellData(p.node, false, props.includeNpcShop, p.quantity, props.allowedWorldIds),
+      buildQualityCellData(p.node, false, props.includeNpcShop, p.quantity, props.allowedWorldIds, dir(), fallbackRegion()),
     )
     const hqData = createMemo(() =>
-      buildQualityCellData(p.node, true, props.includeNpcShop, p.quantity, props.allowedWorldIds),
+      buildQualityCellData(p.node, true, props.includeNpcShop, p.quantity, props.allowedWorldIds, dir(), fallbackRegion()),
     )
     const activeQuality = (): MarketQuality => {
       const n = p.node
@@ -758,7 +825,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
               data-quality-btn="nq"
               data-item-id={p.node?.itemId}
               aria-pressed={activeQuality() === 'nq'}
-              aria-label={`选择 ${p.node ? getItemName(p.node.itemId) : ''} NQ 价格计入汇总`}
+              aria-label={`选择 ${p.node ? resolveName(p.node.itemId) : ''} NQ 价格计入汇总`}
               onClick={(e: MouseEvent) => {
                 e.stopPropagation()
                 if (p.node) handleSelectNodeQuality(p.node, 'nq')
@@ -785,7 +852,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
               data-quality-btn="hq"
               data-item-id={p.node?.itemId}
               aria-pressed={activeQuality() === 'hq'}
-              aria-label={`选择 ${p.node ? getItemName(p.node.itemId) : ''} HQ 价格计入汇总`}
+              aria-label={`选择 ${p.node ? resolveName(p.node.itemId) : ''} HQ 价格计入汇总`}
               onClick={(e: MouseEvent) => {
                 e.stopPropagation()
                 if (p.node) handleSelectNodeQuality(p.node, 'hq')
@@ -832,26 +899,36 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
         role="tree"
         aria-label="递归合成成本树"
       >
-        {/* 桌面端列头（与所有层级严格同列对齐；点击 NQ / HQ 可批量切换直购叶子品质） */}
+        {/* 桌面端列头（与所有层级严格同列对齐；交互模式下点击 NQ / HQ 可批量切换直购叶子品质） */}
         <li class="hidden sm:contents">
           <div class="col-span-full grid grid-cols-subgrid items-center border-b border-border/70 px-1.5 pb-1 text-[10px] font-medium text-muted-foreground/85">
             <span>所需材料</span>
-            <button
-              type="button"
-              onClick={() => handleBulkQuality('nq')}
-              title="点击将当前直购材料全部切回 NQ"
-              class="cursor-pointer justify-self-end rounded px-1 py-0.5 text-right transition-colors hover:bg-accent hover:text-foreground"
+            <Show
+              when={interactive()}
+              fallback={
+                <>
+                  <span class="justify-self-end px-1 py-0.5 text-right">NQ</span>
+                  <span class="justify-self-end px-1 py-0.5 pl-2 text-right text-amber-700/85">HQ</span>
+                </>
+              }
             >
-              NQ
-            </button>
-            <button
-              type="button"
-              onClick={() => handleBulkQuality('hq')}
-              title="点击将有 HQ 挂单的直购材料优先切为 HQ"
-              class="cursor-pointer justify-self-end rounded px-1 py-0.5 pl-2 text-right text-amber-700/85 transition-colors hover:bg-amber-50 hover:text-amber-900"
-            >
-              HQ
-            </button>
+              <button
+                type="button"
+                onClick={() => handleBulkQuality('nq')}
+                title="点击将当前直购材料全部切回 NQ"
+                class="cursor-pointer justify-self-end rounded px-1 py-0.5 text-right transition-colors hover:bg-accent hover:text-foreground"
+              >
+                NQ
+              </button>
+              <button
+                type="button"
+                onClick={() => handleBulkQuality('hq')}
+                title="点击将有 HQ 挂单的直购材料优先切为 HQ"
+                class="cursor-pointer justify-self-end rounded px-1 py-0.5 pl-2 text-right text-amber-700/85 transition-colors hover:bg-amber-50 hover:text-amber-900"
+              >
+                HQ
+              </button>
+            </Show>
             <span class="pl-1 text-right">日销</span>
           </div>
         </li>
@@ -862,7 +939,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
             const isDisabled = () => Boolean(node()?.disabled)
             const isCrystal = () => row.edge.isCrystal
             const isCraftable = () => Boolean(!row.edge.isCycle && node()?.hasRecipes)
-            const itemName = () => getItemName(row.itemId)
+            const itemName = () => resolveName(row.itemId)
 
             const craftTotal = () => {
               const n = node()
@@ -925,7 +1002,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
             const renderStockCheckbox = () => (
               <Checkbox
                 checked={!isDisabled()}
-                onChange={(checked) => props.onUpdateOverride(row.itemId, { disabled: !checked })}
+                onChange={(checked) => props.onUpdateOverride?.(row.itemId, { disabled: !checked })}
                 data-row-checkbox={row.itemId}
                 class="inline-flex size-4.5 shrink-0 cursor-pointer items-center justify-center rounded focus-within:ring-2 focus-within:ring-ring"
               >
@@ -949,56 +1026,99 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
 
             const expandButton = (mobile: boolean) => (
               <Show
-                when={row.canExpand && node()}
+                when={interactive()}
                 fallback={
-                  <span
-                    class={mobile ? 'inline-block w-5 shrink-0' : 'inline-block w-4.5 shrink-0'}
-                    aria-hidden="true"
-                  />
+                  <Show
+                    when={row.expanded}
+                    fallback={<span class="inline-block w-3.5 shrink-0" aria-hidden="true" />}
+                  >
+                    <span class="inline-flex size-3.5 shrink-0 items-center justify-center text-muted-foreground/75" aria-hidden="true">
+                      <svg
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        class="size-3 rotate-90"
+                      >
+                        <path d="m9 6 6 6-6 6" />
+                      </svg>
+                    </span>
+                  </Show>
                 }
               >
-                {(n) => (
-                  <ButtonPrimitive
-                    type="button"
-                    data-tree-toggle={row.itemId}
-                    onClick={(e: MouseEvent) => {
-                      e.stopPropagation()
-                      handleToggleNodeCraft(n())
-                    }}
-                    aria-expanded={row.expanded}
-                    aria-label={`${row.expanded ? '收起直购' : '展开自搓'} ${itemName()}`}
-                    title={row.expanded ? '点击收起改为直购' : '点击展开改为自搓'}
-                    class={
-                      'inline-flex shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ' +
-                      (mobile ? 'size-5.5' : 'size-4.5')
-                    }
-                  >
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      class={'size-3.5 transition-transform ' + (row.expanded ? 'rotate-90' : '')}
+                <Show
+                  when={row.canExpand && node()}
+                  fallback={
+                    <span
+                      class={mobile ? 'inline-block w-5 shrink-0' : 'inline-block w-4.5 shrink-0'}
                       aria-hidden="true"
+                    />
+                  }
+                >
+                  {(n) => (
+                    <ButtonPrimitive
+                      type="button"
+                      data-tree-toggle={row.itemId}
+                      onClick={(e: MouseEvent) => {
+                        e.stopPropagation()
+                        handleToggleNodeCraft(n())
+                      }}
+                      aria-expanded={row.expanded}
+                      aria-label={`${row.expanded ? '收起直购' : '展开自搓'} ${itemName()}`}
+                      title={row.expanded ? '点击收起改为直购' : '点击展开改为自搓'}
+                      class={
+                        'inline-flex shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ' +
+                        (mobile ? 'size-5.5' : 'size-4.5')
+                      }
                     >
-                      <path d="m9 6 6 6-6 6" />
-                    </svg>
-                  </ButtonPrimitive>
-                )}
+                      <svg
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        class={'size-3.5 transition-transform ' + (row.expanded ? 'rotate-90' : '')}
+                        aria-hidden="true"
+                      >
+                        <path d="m9 6 6 6-6 6" />
+                      </svg>
+                    </ButtonPrimitive>
+                  )}
+                </Show>
               </Show>
             )
 
             const recipeControls = (mobile: boolean, tightPills = false) => (
               <Show when={isCraftable() && !isDisabled() && node()}>
                 {(n) => (
-                  <>
+                  <Show
+                    when={interactive()}
+                    fallback={
+                      <Show when={row.expanded && n().selectedRecipe}>
+                        {(sel) => (
+                          <span
+                            class="inline-flex size-4.5 shrink-0 items-center justify-center rounded bg-background/85 ring-1 ring-border/75"
+                            title={getCraftJobName(sel().recipe.job)}
+                          >
+                            <ItemIcon
+                              urls={getIconUrl(getCraftJobIconId(sel().recipe.job))}
+                              loading={iconLoading()}
+                              class="size-3.5 rounded-[2px]"
+                            />
+                          </span>
+                        )}
+                      </Show>
+                    }
+                  >
                     <Show when={n().multiRecipeKind === 'crystal-only'}>
                       <CrystalJobPills
                         node={n()}
                         compact={mobile && !tightPills}
-                        onSelectRecipe={(rid) => props.onUpdateOverride(row.itemId, { recipeId: rid })}
+                        resolveItemName={props.resolveItemName}
+                        onSelectRecipe={(rid) => props.onUpdateOverride?.(row.itemId, { recipeId: rid })}
                       />
                     </Show>
                     <Show when={n().multiRecipeKind === 'multi-material'}>
@@ -1006,10 +1126,12 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                         node={n()}
                         ready={ready()}
                         isMobile={mobile}
-                        onSelectRecipe={(rid) => props.onUpdateOverride(row.itemId, { recipeId: rid })}
+                        resolveItemName={props.resolveItemName}
+                        resolveItemIconUrl={props.resolveItemIconUrl}
+                        onSelectRecipe={(rid) => props.onUpdateOverride?.(row.itemId, { recipeId: rid })}
                       />
                     </Show>
-                  </>
+                  </Show>
                 )}
               </Show>
             )
@@ -1125,7 +1247,9 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                       </For>
                     </Show>
 
-                    {renderStockCheckbox()}
+                    <Show when={interactive()}>
+                      {renderStockCheckbox()}
+                    </Show>
                     {expandButton(false)}
 
                     <span
@@ -1135,12 +1259,18 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                       ×{row.branchQuantity}
                     </span>
 
-                    <A
+                    <ItemNameLink
                       href={buildItemHref(row.itemId, props.scope)}
-                      class="flex min-w-0 items-center gap-1.5 rounded-sm py-0.5 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      class={
+                        'flex min-w-0 items-center gap-1.5 rounded-sm py-0.5 ' +
+                        (interactive()
+                          ? 'transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+                          : '')
+                      }
                     >
                       <ItemIcon
-                        urls={getItemIconUrl(row.itemId)}
+                        urls={resolveIconUrl(row.itemId)}
+                        loading={iconLoading()}
                         class={row.expanded ? 'size-4.5 shrink-0 rounded-xs opacity-90' : 'size-5 shrink-0 rounded-xs'}
                       />
                       <span
@@ -1149,22 +1279,24 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                           (isDisabled()
                             ? 'line-through text-muted-foreground'
                             : row.expanded
-                              ? 'text-foreground/80'
+                              ? 'text-foreground/85'
                               : 'text-foreground')
                         }
                         title={itemName()}
                       >
                         {itemName()}
                       </span>
-                    </A>
-                    <CopyButton
-                      text={itemName()}
-                      resetKey={row.itemId}
-                      size="xs"
-                      tone="subtle"
-                      label="复制名称"
-                      ariaLabel={`复制 ${itemName()}`}
-                    />
+                    </ItemNameLink>
+                    <Show when={interactive()}>
+                      <CopyButton
+                        text={itemName()}
+                        resetKey={row.itemId}
+                        size="xs"
+                        tone="subtle"
+                        label="复制名称"
+                        ariaLabel={`复制 ${itemName()}`}
+                      />
+                    </Show>
 
                     {recipeControls(false)}
                     {renderCraftStepBadge()}
@@ -1175,7 +1307,9 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                       </span>
                     </Show>
 
-                    {renderCraftModeToggle(false)}
+                    <Show when={interactive()}>
+                      {renderCraftModeToggle(false)}
+                    </Show>
                   </div>
 
                   {/* 第 2–3 列：展开父行合并为轻量直购/自搓对比摘要（不重复放按钮）；收起/叶子行展示可点选 NQ / HQ 胶囊 */}
@@ -1251,6 +1385,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                 </div>
 
                 {/* ── 移动端极简账单风树行（< 640px，0px 横向溢出、无复制按钮；可制作行第 1 行右端固定锚定 自搓▾/直购▸） ── */}
+                <Show when={!forceWide()}>
                 {(() => {
                   const isMobileCraftable = () => Boolean(row.canExpand && !isDisabled() && node())
                   return (
@@ -1282,24 +1417,26 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                       </Show>
 
                       <div class={'flex min-w-0 gap-2 ' + (isMobileCraftable() ? 'items-start' : 'items-center')}>
-                        <span class={'inline-flex shrink-0 ' + (isMobileCraftable() ? 'mt-[3px]' : '')}>
-                          {renderStockCheckbox()}
-                        </span>
+                        <Show when={interactive()}>
+                          <span class={'inline-flex shrink-0 ' + (isMobileCraftable() ? 'mt-[3px]' : '')}>
+                            {renderStockCheckbox()}
+                          </span>
+                        </Show>
                         <Show
                           when={!isDisabled()}
                           fallback={
-                            <A
+                            <ItemNameLink
                               href={buildItemHref(row.itemId, props.scope)}
                               class="flex min-w-0 flex-1 items-center gap-1.5"
                             >
-                              <ItemIcon urls={getItemIconUrl(row.itemId)} class="size-5 shrink-0 rounded-xs opacity-70" />
+                              <ItemIcon urls={resolveIconUrl(row.itemId)} loading={iconLoading()} class="size-5 shrink-0 rounded-xs opacity-70" />
                               <span class="min-w-0 truncate text-[13px] font-medium text-muted-foreground line-through">
                                 {itemName()}
                               </span>
                               <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground">
                                 ×{row.branchQuantity}
                               </span>
-                            </A>
+                            </ItemNameLink>
                           }
                         >
                           <Show
@@ -1307,22 +1444,22 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                             fallback={(() => {
                               // 非可制作纯叶子行：保持原有 49px 账单风两列结构不动
                               const nqCell = createMemo(() =>
-                                buildQualityCellData(node(), false, props.includeNpcShop, row.branchQuantity, props.allowedWorldIds),
+                                buildQualityCellData(node(), false, props.includeNpcShop, row.branchQuantity, props.allowedWorldIds, dir(), fallbackRegion()),
                               )
                               const isScopeFiltered = () => Boolean(props.allowedWorldIds)
                               return (
                                 <>
                                   <div class="min-w-0 flex-1">
                                     <div class="flex min-w-0 items-center gap-1.5">
-                                      <A
+                                      <ItemNameLink
                                         href={buildItemHref(row.itemId, props.scope)}
                                         class="flex min-w-0 items-center gap-1.5"
                                       >
-                                        <ItemIcon urls={getItemIconUrl(row.itemId)} class="size-5.5 shrink-0 rounded-xs" />
+                                        <ItemIcon urls={resolveIconUrl(row.itemId)} loading={iconLoading()} class="size-5.5 shrink-0 rounded-xs" />
                                         <span class="min-w-0 truncate text-[13px] leading-tight font-medium text-foreground">
                                           {itemName()}
                                         </span>
-                                      </A>
+                                      </ItemNameLink>
                                       <span class="shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground">
                                         ×{row.branchQuantity}
                                       </span>
@@ -1399,6 +1536,8 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                                   props.includeNpcShop,
                                   row.branchQuantity,
                                   props.allowedWorldIds,
+                                  dir(),
+                                  fallbackRegion(),
                                 ),
                               )
                               const activeBuyWorldLabel = () => {
@@ -1413,19 +1552,20 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                                 const curId = n().selectedRecipe?.recipe.id
                                 const idx = list.findIndex((r) => r.recipe.id === curId)
                                 const next = list[(idx + 1) % list.length]!
-                                props.onUpdateOverride(row.itemId, { recipeId: next.recipe.id })
+                                props.onUpdateOverride?.(row.itemId, { recipeId: next.recipe.id })
                               }
                               return (
                                 <div class="flex min-w-0 flex-1 flex-col gap-1">
                                   {/* 第 1 行：[22px 图标] 物品名 ×数量 + 右侧固定宽高位置「自搓 ▾ / 直购 ▸」胶囊（零位移） */}
                                   <div class="flex h-6 min-w-0 items-center justify-between gap-2">
                                     <div class="flex min-w-0 flex-1 items-center gap-1.5">
-                                      <A
+                                      <ItemNameLink
                                         href={buildItemHref(row.itemId, props.scope)}
                                         class="flex min-w-0 items-center gap-1.5"
                                       >
                                         <ItemIcon
-                                          urls={getItemIconUrl(row.itemId)}
+                                          urls={resolveIconUrl(row.itemId)}
+                                          loading={iconLoading()}
                                           class={'size-5.5 shrink-0 rounded-xs ' + (row.expanded ? 'opacity-90' : '')}
                                         />
                                         <span
@@ -1436,7 +1576,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                                         >
                                           {itemName()}
                                         </span>
-                                      </A>
+                                      </ItemNameLink>
                                       <span class="shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground">
                                         ×{row.branchQuantity}
                                       </span>
@@ -1569,7 +1709,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                                           node={n()}
                                           ready={ready()}
                                           isMobile
-                                          onSelectRecipe={(rid) => props.onUpdateOverride(row.itemId, { recipeId: rid })}
+                                          onSelectRecipe={(rid) => props.onUpdateOverride?.(row.itemId, { recipeId: rid })}
                                         />
                                       </Show>
                                     </div>
@@ -1583,6 +1723,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                     </div>
                   )
                 })()}
+                </Show>
               </li>
             )
           }}
@@ -1596,7 +1737,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
           <For each={props.result.surplusItems}>
             {(s) => (
               <span class="inline-flex items-center gap-1 rounded bg-muted/70 px-1.5 py-0.5 tabular-nums">
-                <span>{getItemName(s.itemId)}</span>
+                <span>{resolveName(s.itemId)}</span>
                 <span class="font-medium text-foreground">余 ×{s.surplus}</span>
               </span>
             )}
@@ -1637,57 +1778,67 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
               </span>
             </div>
           </Show>
-          <div class="flex items-center gap-1.5">
-            <div class="inline-flex rounded-md bg-muted p-0.5 text-[11px]" role="group" aria-label="采购清单分组方式">
+          <Show
+            when={interactive()}
+            fallback={
+              <span class="text-[11px] font-medium tabular-nums text-muted-foreground">
+                合计 {formatGil(props.result.batchTotalCost)}
+                <Show when={props.result.batchMissingCount > 0}>+</Show> Gil
+              </span>
+            }
+          >
+            <div class="flex items-center gap-1.5">
+              <div class="inline-flex rounded-md bg-muted p-0.5 text-[11px]" role="group" aria-label="采购清单分组方式">
+                <ButtonPrimitive
+                  type="button"
+                  aria-pressed={!groupByWorld()}
+                  onClick={() => setGroupByWorld(false)}
+                  class={
+                    'h-6 cursor-pointer rounded px-2 font-medium transition-colors ' +
+                    (!groupByWorld() ? 'bg-background text-foreground shadow-2xs' : 'text-muted-foreground hover:text-foreground')
+                  }
+                >
+                  按类别
+                </ButtonPrimitive>
+                <ButtonPrimitive
+                  type="button"
+                  aria-pressed={groupByWorld()}
+                  onClick={() => setGroupByWorld(true)}
+                  class={
+                    'h-6 cursor-pointer rounded px-2 font-medium transition-colors ' +
+                    (groupByWorld() ? 'bg-background text-foreground shadow-2xs' : 'text-muted-foreground hover:text-foreground')
+                  }
+                >
+                  按服务器
+                </ButtonPrimitive>
+              </div>
+
               <ButtonPrimitive
                 type="button"
-                aria-pressed={!groupByWorld()}
-                onClick={() => setGroupByWorld(false)}
-                class={
-                  'h-6 cursor-pointer rounded px-2 font-medium transition-colors ' +
-                  (!groupByWorld() ? 'bg-background text-foreground shadow-2xs' : 'text-muted-foreground hover:text-foreground')
-                }
+                disabled={props.result.shoppingList.length === 0}
+                onClick={handleCopyShoppingList}
+                class="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-background px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-45"
               >
-                按类别
-              </ButtonPrimitive>
-              <ButtonPrimitive
-                type="button"
-                aria-pressed={groupByWorld()}
-                onClick={() => setGroupByWorld(true)}
-                class={
-                  'h-6 cursor-pointer rounded px-2 font-medium transition-colors ' +
-                  (groupByWorld() ? 'bg-background text-foreground shadow-2xs' : 'text-muted-foreground hover:text-foreground')
-                }
-              >
-                按服务器
+                <Show
+                  when={copiedAll()}
+                  fallback={
+                    <>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-3.5" aria-hidden="true">
+                        <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                        <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                      </svg>
+                      <span>{groupByWorld() ? '按服复制' : '复制清单'}</span>
+                    </>
+                  }
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="size-3.5 text-emerald-700" aria-hidden="true">
+                    <path d="m5 12 4 4L19 6" />
+                  </svg>
+                  <span class="text-emerald-700">已复制</span>
+                </Show>
               </ButtonPrimitive>
             </div>
-
-            <ButtonPrimitive
-              type="button"
-              disabled={props.result.shoppingList.length === 0}
-              onClick={handleCopyShoppingList}
-              class="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-background px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              <Show
-                when={copiedAll()}
-                fallback={
-                  <>
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-3.5" aria-hidden="true">
-                      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
-                      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-                    </svg>
-                    <span>{groupByWorld() ? '按服复制' : '复制清单'}</span>
-                  </>
-                }
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="size-3.5 text-emerald-700" aria-hidden="true">
-                  <path d="m5 12 4 4L19 6" />
-                </svg>
-                <span class="text-emerald-700">已复制</span>
-              </Show>
-            </ButtonPrimitive>
-          </div>
+          </Show>
         </div>
       </div>
 
@@ -1735,7 +1886,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                         {(item) => {
                           const bought = () => checkedShopping().has(item.itemId)
                           const node = () => props.result.nodes.get(item.itemId)
-                          const itemName = () => getItemName(item.itemId)
+                          const itemName = () => resolveName(item.itemId)
                           return (
                             <li
                               data-shopping-row={item.itemId}
@@ -1749,49 +1900,53 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                                 }
                               >
                                 <div class="flex min-w-0 items-center gap-1.5">
-                                  <Checkbox
-                                    checked={bought()}
-                                    onChange={() => toggleShoppingChecked(item.itemId)}
-                                    class="inline-flex size-4.5 shrink-0 cursor-pointer items-center justify-center rounded focus-within:ring-2 focus-within:ring-ring"
-                                  >
-                                    <Checkbox.Input aria-label={`标记 ${itemName()} 已购`} />
-                                    <Checkbox.Control
-                                      class={
-                                        'flex size-3.5 items-center justify-center rounded-[3px] border transition-colors ' +
-                                        (bought()
-                                          ? 'border-emerald-600 bg-emerald-600 text-white'
-                                          : 'border-muted-foreground/45 bg-background text-transparent hover:border-foreground/60')
-                                      }
+                                  <Show when={interactive()}>
+                                    <Checkbox
+                                      checked={bought()}
+                                      onChange={() => toggleShoppingChecked(item.itemId)}
+                                      class="inline-flex size-4.5 shrink-0 cursor-pointer items-center justify-center rounded focus-within:ring-2 focus-within:ring-ring"
                                     >
-                                      <Checkbox.Indicator>
-                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" class="size-2.5" aria-hidden="true">
-                                          <path d="m5 12 4 4L19 6" />
-                                        </svg>
-                                      </Checkbox.Indicator>
-                                    </Checkbox.Control>
-                                  </Checkbox>
+                                      <Checkbox.Input aria-label={`标记 ${itemName()} 已购`} />
+                                      <Checkbox.Control
+                                        class={
+                                          'flex size-3.5 items-center justify-center rounded-[3px] border transition-colors ' +
+                                          (bought()
+                                            ? 'border-emerald-600 bg-emerald-600 text-white'
+                                            : 'border-muted-foreground/45 bg-background text-transparent hover:border-foreground/60')
+                                        }
+                                      >
+                                        <Checkbox.Indicator>
+                                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" class="size-2.5" aria-hidden="true">
+                                            <path d="m5 12 4 4L19 6" />
+                                          </svg>
+                                        </Checkbox.Indicator>
+                                      </Checkbox.Control>
+                                    </Checkbox>
+                                  </Show>
 
                                   <span class="min-w-6 shrink-0 text-right text-xs font-medium tabular-nums text-muted-foreground">
                                     ×{item.quantity}
                                   </span>
 
-                                  <A
+                                  <ItemNameLink
                                     href={buildItemHref(item.itemId, props.scope)}
                                     class="flex min-w-0 items-center gap-1.5 rounded-sm py-0.5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                   >
-                                    <ItemIcon urls={getItemIconUrl(item.itemId)} class="size-5 shrink-0 rounded-xs" />
+                                    <ItemIcon urls={resolveIconUrl(item.itemId)} loading={iconLoading()} class="size-5 shrink-0 rounded-xs" />
                                     <span class={'truncate text-[13px] font-medium ' + (bought() ? 'line-through text-muted-foreground' : 'text-foreground')}>
                                       {itemName()}
                                     </span>
-                                  </A>
-                                  <CopyButton
-                                    text={itemName()}
-                                    resetKey={item.itemId}
-                                    size="xs"
-                                    tone="subtle"
-                                    label="复制名称"
-                                    ariaLabel={`复制 ${itemName()}`}
-                                  />
+                                  </ItemNameLink>
+                                  <Show when={interactive()}>
+                                    <CopyButton
+                                      text={itemName()}
+                                      resetKey={item.itemId}
+                                      size="xs"
+                                      tone="subtle"
+                                      label="复制名称"
+                                      ariaLabel={`复制 ${itemName()}`}
+                                    />
+                                  </Show>
                                 </div>
 
                                 <QualityPriceCell node={node()} hq={false} quantity={item.quantity} />
@@ -1806,7 +1961,114 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                               </div>
 
                               {/* 移动端采购行（边到边账单风：左勾选+图标+名称×数+小计·服名，右单价/NQ|HQ双格+小复制图标） */}
-                              <div class={'flex min-w-0 items-center gap-2 px-3 py-2 sm:hidden ' + (bought() ? 'opacity-45' : '')}>
+                              <Show when={!forceWide()}>
+                                <div class={'flex min-w-0 items-center gap-2 px-3 py-2 sm:hidden ' + (bought() ? 'opacity-45' : '')}>
+                                  <Show when={interactive()}>
+                                    <Checkbox
+                                      checked={bought()}
+                                      onChange={() => toggleShoppingChecked(item.itemId)}
+                                      class="inline-flex size-4.5 shrink-0 cursor-pointer items-center justify-center rounded focus-within:ring-2 focus-within:ring-ring"
+                                    >
+                                      <Checkbox.Input aria-label={`标记 ${itemName()} 已购`} />
+                                      <Checkbox.Control
+                                        class={
+                                          'flex size-3.5 items-center justify-center rounded-[3px] border transition-colors ' +
+                                          (bought()
+                                            ? 'border-emerald-600 bg-emerald-600 text-white'
+                                            : 'border-muted-foreground/45 bg-background text-transparent hover:border-foreground/60')
+                                        }
+                                      >
+                                        <Checkbox.Indicator>
+                                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" class="size-2.5" aria-hidden="true">
+                                            <path d="m5 12 4 4L19 6" />
+                                          </svg>
+                                        </Checkbox.Indicator>
+                                      </Checkbox.Control>
+                                    </Checkbox>
+                                  </Show>
+
+                                  <div class="min-w-0 flex-1">
+                                    <div class="flex min-w-0 items-center gap-1.5">
+                                      <ItemNameLink
+                                        href={buildItemHref(item.itemId, props.scope)}
+                                        class="flex min-w-0 items-center gap-1.5"
+                                      >
+                                        <ItemIcon urls={resolveIconUrl(item.itemId)} loading={iconLoading()} class="size-5.5 shrink-0 rounded-xs" />
+                                        <span class={'min-w-0 truncate text-[13px] leading-tight font-medium ' + (bought() ? 'line-through text-muted-foreground' : 'text-foreground')}>
+                                          {itemName()}
+                                        </span>
+                                      </ItemNameLink>
+                                      <span class="shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground">
+                                        ×{item.quantity}
+                                      </span>
+                                    </div>
+                                    <div class="mt-0.5 flex min-w-0 items-center gap-1 pl-7 text-[11px] leading-tight tabular-nums text-muted-foreground">
+                                      <span class="shrink-0">
+                                        小计 {item.totalPrice !== null ? formatGil(item.totalPrice) : '缺货'}
+                                      </span>
+                                      {(() => {
+                                        const worldLabel = item.buySource === 'npc'
+                                          ? 'NPC'
+                                          : (item.worldId != null ? dir().worldName(item.worldId) : null)
+                                        return worldLabel ? (
+                                          <span class="truncate text-muted-foreground/80">· {worldLabel}</span>
+                                        ) : null
+                                      })()}
+                                    </div>
+                                  </div>
+
+                                  <div class="flex shrink-0 items-center gap-1">
+                                    <Show
+                                      when={node()?.canBeHq}
+                                      fallback={
+                                        <span class="text-right text-[13px] font-semibold whitespace-nowrap tabular-nums text-foreground">
+                                          {item.unitPrice !== null ? formatGil(item.unitPrice) : '缺货'}
+                                        </span>
+                                      }
+                                    >
+                                      <MobileLedgerQualitySwitch
+                                        node={node()}
+                                        quantity={item.quantity}
+                                      />
+                                    </Show>
+                                    <Show when={interactive()}>
+                                      <CopyButton
+                                        text={itemName()}
+                                        resetKey={item.itemId}
+                                        size="xs"
+                                        tone="subtle"
+                                        label="复制名称"
+                                        ariaLabel={`复制 ${itemName()}`}
+                                      />
+                                    </Show>
+                                  </div>
+                                </div>
+                              </Show>
+                            </li>
+                          )
+                        }}
+                      </For>
+                    </ul>
+                  }
+                >
+                  {/* 宽屏右侧栏专属紧凑双行采购列表（~420–450px 零挤压、全名可见、NQ/HQ 可点选联动） */}
+                  <ul class="divide-y divide-border/45">
+                    <For each={group.items}>
+                      {(item) => {
+                        const bought = () => checkedShopping().has(item.itemId)
+                        const node = () => props.result.nodes.get(item.itemId)
+                        const itemName = () => resolveName(item.itemId)
+                        return (
+                          <li
+                            data-shopping-row={item.itemId}
+                            class={
+                              'flex min-w-0 flex-col gap-1 px-2.5 py-1.5 ' +
+                              (interactive() ? 'transition-colors hover:bg-accent/40 ' : '') +
+                              (bought() ? 'opacity-45' : '')
+                            }
+                          >
+                            <div class="flex min-w-0 items-center gap-1.5">
+                              <Show when={interactive()}>
                                 <Checkbox
                                   checked={bought()}
                                   onChange={() => toggleShoppingChecked(item.itemId)}
@@ -1828,127 +2090,39 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                                     </Checkbox.Indicator>
                                   </Checkbox.Control>
                                 </Checkbox>
-
-                                <div class="min-w-0 flex-1">
-                                  <div class="flex min-w-0 items-center gap-1.5">
-                                    <A
-                                      href={buildItemHref(item.itemId, props.scope)}
-                                      class="flex min-w-0 items-center gap-1.5"
-                                    >
-                                      <ItemIcon urls={getItemIconUrl(item.itemId)} class="size-5.5 shrink-0 rounded-xs" />
-                                      <span class={'min-w-0 truncate text-[13px] leading-tight font-medium ' + (bought() ? 'line-through text-muted-foreground' : 'text-foreground')}>
-                                        {itemName()}
-                                      </span>
-                                    </A>
-                                    <span class="shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground">
-                                      ×{item.quantity}
-                                    </span>
-                                  </div>
-                                  <div class="mt-0.5 flex min-w-0 items-center gap-1 pl-7 text-[11px] leading-tight tabular-nums text-muted-foreground">
-                                    <span class="shrink-0">
-                                      小计 {item.totalPrice !== null ? formatGil(item.totalPrice) : '缺货'}
-                                    </span>
-                                    {(() => {
-                                      const worldLabel = item.buySource === 'npc'
-                                        ? 'NPC'
-                                        : (item.worldId != null ? worldDirectory().worldName(item.worldId) : null)
-                                      return worldLabel ? (
-                                        <span class="truncate text-muted-foreground/80">· {worldLabel}</span>
-                                      ) : null
-                                    })()}
-                                  </div>
-                                </div>
-
-                                <div class="flex shrink-0 items-center gap-1">
-                                  <Show
-                                    when={node()?.canBeHq}
-                                    fallback={
-                                      <span class="text-right text-[13px] font-semibold whitespace-nowrap tabular-nums text-foreground">
-                                        {item.unitPrice !== null ? formatGil(item.unitPrice) : '缺货'}
-                                      </span>
-                                    }
-                                  >
-                                    <MobileLedgerQualitySwitch
-                                      node={node()}
-                                      quantity={item.quantity}
-                                    />
-                                  </Show>
-                                  <CopyButton
-                                    text={itemName()}
-                                    resetKey={item.itemId}
-                                    size="xs"
-                                    tone="subtle"
-                                    label="复制名称"
-                                    ariaLabel={`复制 ${itemName()}`}
-                                  />
-                                </div>
-                              </div>
-                            </li>
-                          )
-                        }}
-                      </For>
-                    </ul>
-                  }
-                >
-                  {/* 宽屏右侧栏专属紧凑双行采购列表（~420–450px 零挤压、全名可见、NQ/HQ 可点选联动） */}
-                  <ul class="divide-y divide-border/45">
-                    <For each={group.items}>
-                      {(item) => {
-                        const bought = () => checkedShopping().has(item.itemId)
-                        const node = () => props.result.nodes.get(item.itemId)
-                        const itemName = () => getItemName(item.itemId)
-                        return (
-                          <li
-                            data-shopping-row={item.itemId}
-                            class={'flex min-w-0 flex-col gap-1 px-2.5 py-1.5 transition-colors hover:bg-accent/40 ' + (bought() ? 'opacity-45' : '')}
-                          >
-                            <div class="flex min-w-0 items-center gap-1.5">
-                              <Checkbox
-                                checked={bought()}
-                                onChange={() => toggleShoppingChecked(item.itemId)}
-                                class="inline-flex size-4.5 shrink-0 cursor-pointer items-center justify-center rounded focus-within:ring-2 focus-within:ring-ring"
-                              >
-                                <Checkbox.Input aria-label={`标记 ${itemName()} 已购`} />
-                                <Checkbox.Control
-                                  class={
-                                    'flex size-3.5 items-center justify-center rounded-[3px] border transition-colors ' +
-                                    (bought()
-                                      ? 'border-emerald-600 bg-emerald-600 text-white'
-                                      : 'border-muted-foreground/45 bg-background text-transparent hover:border-foreground/60')
-                                  }
-                                >
-                                  <Checkbox.Indicator>
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" class="size-2.5" aria-hidden="true">
-                                      <path d="m5 12 4 4L19 6" />
-                                    </svg>
-                                  </Checkbox.Indicator>
-                                </Checkbox.Control>
-                              </Checkbox>
+                              </Show>
 
                               <span class="min-w-5 shrink-0 text-right text-[11px] font-medium tabular-nums text-muted-foreground">
                                 ×{item.quantity}
                               </span>
 
-                              <A
+                              <ItemNameLink
                                 href={buildItemHref(item.itemId, props.scope)}
-                                class="flex min-w-0 flex-1 items-center gap-1.5 rounded-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                class={
+                                  'flex min-w-0 flex-1 items-center gap-1.5 rounded-sm ' +
+                                  (interactive()
+                                    ? 'hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+                                    : '')
+                                }
                               >
-                                <ItemIcon urls={getItemIconUrl(item.itemId)} class="size-4.5 shrink-0 rounded-xs" />
+                                <ItemIcon urls={resolveIconUrl(item.itemId)} loading={iconLoading()} class="size-4.5 shrink-0 rounded-xs" />
                                 <span
                                   class={'min-w-0 flex-1 truncate text-xs font-medium ' + (bought() ? 'line-through text-muted-foreground' : 'text-foreground')}
                                   title={itemName()}
                                 >
                                   {itemName()}
                                 </span>
-                              </A>
-                              <CopyButton
-                                text={itemName()}
-                                resetKey={item.itemId}
-                                size="xs"
-                                tone="subtle"
-                                label="复制名称"
-                                ariaLabel={`复制 ${itemName()}`}
-                              />
+                              </ItemNameLink>
+                              <Show when={interactive()}>
+                                <CopyButton
+                                  text={itemName()}
+                                  resetKey={item.itemId}
+                                  size="xs"
+                                  tone="subtle"
+                                  label="复制名称"
+                                  ariaLabel={`复制 ${itemName()}`}
+                                />
+                              </Show>
                               <span
                                 class="shrink-0 text-right text-xs font-semibold tabular-nums text-foreground"
                                 title={item.unitPrice !== null && item.quantity > 1 ? `${formatGil(item.unitPrice)} × ${item.quantity}` : undefined}
@@ -1957,7 +2131,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                               </span>
                             </div>
 
-                            <div class="flex flex-wrap items-center gap-1 pl-6">
+                            <div class={'flex flex-wrap items-center gap-1 ' + (interactive() ? 'pl-6' : 'pl-6.5')}>
                               <QualityPriceCell node={node()} hq={false} quantity={item.quantity} mobile />
                               <Show when={node()?.canBeHq}>
                                 <QualityPriceCell node={node()} hq={true} quantity={item.quantity} mobile />
@@ -1985,16 +2159,16 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
 
   const renderPrefControls = () => (
     <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="计价口径偏好">
-      <Show when={props.isMultiWorldScope}>
+      <Show when={props.isMultiWorldScope && props.purchaseScope && props.onPurchaseScopeChange && props.computeCrossWorldAnalysis}>
         <PurchaseScopePicker
-          scope={props.purchaseScope}
-          baseScopeLabel={props.baseScopeLabel}
-          candidateWorldCount={props.candidateWorldCount}
+          scope={props.purchaseScope!}
+          baseScopeLabel={props.baseScopeLabel ?? ''}
+          candidateWorldCount={props.candidateWorldCount ?? 0}
           ready={ready()}
           isMobile={isMobile()}
-          usedWorldCount={props.fullScopeUsedWorldCount}
-          computeAnalysis={props.computeCrossWorldAnalysis}
-          onSelect={props.onPurchaseScopeChange}
+          usedWorldCount={props.fullScopeUsedWorldCount ?? 0}
+          computeAnalysis={props.computeCrossWorldAnalysis!}
+          onSelect={props.onPurchaseScopeChange!}
         />
       </Show>
 
@@ -2098,7 +2272,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
   return (
     <>
       {/* 移动端（< sm）精简双行控制头：第 1 行单颗职业胶囊 + 元信息，第 2 行严格单行口径 + ⋯ 菜单 */}
-      <Show when={isMobile()}>
+      <Show when={interactive() && isMobile()}>
         <header
           data-mobile-crafting-header
           class="flex flex-col gap-1.5 border-b border-border/70 bg-muted/15 px-3 py-2 sm:hidden"
@@ -2107,7 +2281,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
             <MobileRootJobPill
               root={root()}
               ready={ready()}
-              onSelectRecipe={(recipeId) => props.onUpdateOverride(props.itemId, { recipeId })}
+              onSelectRecipe={(recipeId) => props.onUpdateOverride?.(props.itemId, { recipeId })}
             />
             <Show when={activeRootRecipe()}>
               {(recipe) => (
@@ -2140,16 +2314,16 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
             role="group"
             aria-label="计价口径与更多操作"
           >
-            <Show when={props.isMultiWorldScope}>
+            <Show when={props.isMultiWorldScope && props.purchaseScope && props.onPurchaseScopeChange && props.computeCrossWorldAnalysis}>
               <PurchaseScopePicker
-                scope={props.purchaseScope}
-                baseScopeLabel={props.baseScopeLabel}
-                candidateWorldCount={props.candidateWorldCount}
+                scope={props.purchaseScope!}
+                baseScopeLabel={props.baseScopeLabel ?? ''}
+                candidateWorldCount={props.candidateWorldCount ?? 0}
                 ready={ready()}
                 isMobile
-                usedWorldCount={props.fullScopeUsedWorldCount}
-                computeAnalysis={props.computeCrossWorldAnalysis}
-                onSelect={props.onPurchaseScopeChange}
+                usedWorldCount={props.fullScopeUsedWorldCount ?? 0}
+                computeAnalysis={props.computeCrossWorldAnalysis!}
+                onSelect={props.onPurchaseScopeChange!}
               />
             </Show>
 
@@ -2206,17 +2380,17 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
               hasExpandedRows={hasExpandedRows()}
               hasAnyHqCandidate={hasAnyHqCandidate()}
               hasAnyHqBuyLeaf={hasAnyHqBuyLeaf()}
-              hasNodeOverrides={props.hasNodeOverrides}
+              hasNodeOverrides={Boolean(props.hasNodeOverrides)}
               onCollapseAll={handleCollapseAll}
               onToggleBulkQuality={() => handleBulkQuality(hasAnyHqBuyLeaf() ? 'nq' : 'hq')}
-              onResetNodeOverrides={props.onResetNodeOverrides}
+              onResetNodeOverrides={() => props.onResetNodeOverrides?.()}
             />
           </div>
         </header>
       </Show>
 
-      {/* 桌面端（>= sm）统一紧凑卡片顶栏：100% 保持原样零回归 */}
-      <Show when={!isMobile()}>
+      {/* 桌面端（>= sm）统一紧凑卡片顶栏：网页端 100% 保持原样零回归；静态截图由外层卡片头承担 */}
+      <Show when={interactive() && !isMobile()}>
         <header
           data-crafting-header
           class="hidden grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5 border-b border-border/70 bg-muted/20 px-3.5 py-2 sm:grid sm:px-5 lg:flex lg:flex-nowrap lg:items-center lg:gap-2.5 lg:py-2.5"
@@ -2226,7 +2400,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
             root={root()}
             ready={ready()}
             isMobile={isMobile()}
-            onSelectRecipe={(recipeId) => props.onUpdateOverride(props.itemId, { recipeId })}
+            onSelectRecipe={(recipeId) => props.onUpdateOverride?.(props.itemId, { recipeId })}
           />
         </div>
 
@@ -2355,61 +2529,65 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
       </Show>
 
       <section class="flex min-w-0 flex-col gap-0 px-0 pt-0 pb-2 sm:gap-2.5 sm:px-5 sm:pt-3 sm:pb-4" aria-label="制作配方与成本树">
-        {/* 工具栏：宽屏（>=1280px）左右直排口径与动作；窄桌面（640px–1279px）干净双 Tab；移动端已收进顶部第 2 行与吸底条 */}
-      <Show
-        when={isWideDesktop()}
-        fallback={
-          <Show when={!isMobile()}>
-            <div class="hidden flex-col gap-2 sm:flex sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-            <TabsPrimitive
-              value={narrowTab()}
-              onChange={(val) => setNarrowTab(val as CraftingPanelTab)}
-              class="w-full sm:w-auto"
-            >
-              <TabsPrimitive.List
-                aria-label="合成分析视图"
-                class="grid w-full grid-cols-2 rounded-lg bg-muted p-0.5 text-muted-foreground sm:inline-flex sm:w-auto"
+        {/* 工具栏：交互模式展示口径与动作按钮；静态截图模式全部隐藏保持界面纯粹 */}
+      <Show when={interactive()}>
+        <Show
+          when={isWideDesktop()}
+          fallback={
+            <Show when={!isMobile()}>
+              <div class="hidden flex-col gap-2 sm:flex sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+              <TabsPrimitive
+                value={narrowTab()}
+                onChange={(val) => setNarrowTab(val as CraftingPanelTab)}
+                class="w-full sm:w-auto"
               >
-                <TabsPrimitive.Trigger
-                  value="tree"
-                  data-narrow-tab="tree"
-                  class="inline-flex h-8 cursor-pointer items-center justify-center rounded-md px-3 text-xs font-medium whitespace-nowrap transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[selected]:bg-background data-[selected]:text-foreground data-[selected]:shadow-2xs sm:h-7"
+                <TabsPrimitive.List
+                  aria-label="合成分析视图"
+                  class="grid w-full grid-cols-2 rounded-lg bg-muted p-0.5 text-muted-foreground sm:inline-flex sm:w-auto"
                 >
-                  成本树
-                </TabsPrimitive.Trigger>
-                <TabsPrimitive.Trigger
-                  value="shopping"
-                  data-narrow-tab="shopping"
-                  class="inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-md px-3 text-xs font-medium whitespace-nowrap transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[selected]:bg-background data-[selected]:text-foreground data-[selected]:shadow-2xs sm:h-7"
-                >
-                  <span>采购清单</span>
-                  <span class="text-[10px] tabular-nums opacity-70">{props.result.shoppingList.length}</span>
-                </TabsPrimitive.Trigger>
-              </TabsPrimitive.List>
-            </TabsPrimitive>
+                  <TabsPrimitive.Trigger
+                    value="tree"
+                    data-narrow-tab="tree"
+                    class="inline-flex h-8 cursor-pointer items-center justify-center rounded-md px-3 text-xs font-medium whitespace-nowrap transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[selected]:bg-background data-[selected]:text-foreground data-[selected]:shadow-2xs sm:h-7"
+                  >
+                    成本树
+                  </TabsPrimitive.Trigger>
+                  <TabsPrimitive.Trigger
+                    value="shopping"
+                    data-narrow-tab="shopping"
+                    class="inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-md px-3 text-xs font-medium whitespace-nowrap transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[selected]:bg-background data-[selected]:text-foreground data-[selected]:shadow-2xs sm:h-7"
+                  >
+                    <span>采购清单</span>
+                    <span class="text-[10px] tabular-nums opacity-70">{props.result.shoppingList.length}</span>
+                  </TabsPrimitive.Trigger>
+                </TabsPrimitive.List>
+              </TabsPrimitive>
 
-            <div class="flex flex-col gap-1.5 text-xs sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
-              {renderPrefControls()}
-              <Show when={hasAnyActionBtn()}>
-                <span class="hidden h-4 w-px bg-border/80 sm:inline-block" aria-hidden="true" />
-              </Show>
-              {renderActionButtons()}
+              <div class="flex flex-col gap-1.5 text-xs sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
+                {renderPrefControls()}
+                <Show when={hasAnyActionBtn()}>
+                  <span class="hidden h-4 w-px bg-border/80 sm:inline-block" aria-hidden="true" />
+                </Show>
+                {renderActionButtons()}
+              </div>
             </div>
+            </Show>
+          }
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+            {renderPrefControls()}
+            {renderActionButtons()}
           </div>
-          </Show>
-        }
-      >
-        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-          {renderPrefControls()}
-          {renderActionButtons()}
-        </div>
+        </Show>
       </Show>
 
       {/* 行情加载错误条 */}
       <Show when={props.error && !ready()}>
         <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/60 px-2.5 py-1.5 text-xs text-muted-foreground" role="status">
           <span>素材行情暂时无法加载</span>
-          <Button size="xs" variant="ghost" class="cursor-pointer" onClick={props.onRetry}>重试</Button>
+          <Show when={interactive() && props.onRetry}>
+            <Button size="xs" variant="ghost" class="cursor-pointer" onClick={() => props.onRetry?.()}>重试</Button>
+          </Show>
         </div>
       </Show>
 
@@ -2445,7 +2623,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
     </section>
 
     {/* 移动端（< sm）吸底浮动汇总 + 大拇指「成本树 ↔ 采购清单」切换条 */}
-    <Show when={isMobile()}>
+    <Show when={interactive() && isMobile()}>
       <MobileCraftBottomBar
         ready={ready()}
         batchTotalCost={props.result.batchTotalCost}
