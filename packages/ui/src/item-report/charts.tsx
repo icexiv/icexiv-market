@@ -252,19 +252,15 @@ export function ServerListingBarChart(props: {
   const [hideOutliers, setHideOutliers] = createSignal(true)
   const scopeResolution = createMemo(() => resolveChartScope(props.directory, props.scope))
   const isUnified = () => scopeResolution().unified
-  // 统一互通区默认按最低价升序；多 DC 区域默认按大区分组，点击表头可在升序/降序/默认间切换。
-  const [customSortMode, setCustomSortMode] = createSignal<ListingSortMode | undefined>(undefined)
+  // 默认固定服务器顺序（null），点击可排序表头统一按 默认 → 升序 → 降序 → 恢复默认 循环。
+  const [sortMode, setSortMode] = createSignal<ListingSortMode>(getDefaultListingSortMode())
   createEffect(on(isUnified, () => {
-    setCustomSortMode(undefined)
+    setSortMode(getDefaultListingSortMode())
     setHiddenGroups(new Set<string>())
   }, { defer: true }))
   createEffect(on(() => props.scope, () => setHiddenGroups(new Set<string>()), { defer: true }))
-  const sortMode = createMemo<ListingSortMode>(() => {
-    const custom = customSortMode()
-    return custom !== undefined ? custom : getDefaultListingSortMode(isUnified())
-  })
   const toggleSort = (key: 'min' | 'sale') => {
-    setCustomSortMode(getNextListingSortMode(sortMode(), key, isUnified()))
+    setSortMode(getNextListingSortMode(sortMode(), key))
   }
   // 点图例隐藏/显示某个分组（多 DC 区域下的大区或大区下的服务器）；统一互通区无分组图例
   const [hiddenGroups, setHiddenGroups] = createSignal<ReadonlySet<string>>(new Set())
@@ -539,25 +535,28 @@ export function ServerListingBarChart(props: {
     return getChartGroupOrder(props.directory, props.scope, groups)
   })
 
-  // 表头排序：点击切 升序 → 降序 → 默认
+  // 表头排序：统一三态循环（默认 → 升序 ↑ → 降序 ↓ → 恢复默认服务器顺序）
   const SortHeader = (headerProps: { sortKey: 'min' | 'sale'; label: string }) => {
     const dir = () => (sortMode()?.key === headerProps.sortKey ? sortMode()!.dir : null)
     const nextTitle = () => {
       if (dir() === 'asc') return '降序排列'
-      if (dir() === 'desc') {
-        if (isUnified()) return headerProps.sortKey === 'min' ? '升序排列' : '恢复按最低价升序'
-        return '取消排序'
-      }
+      if (dir() === 'desc') return '恢复默认服务器顺序'
       return '升序排列'
     }
     return (
-      // 外层的 padding 与数据单元格一致，保证表头文字和数字右边缘对齐
+      // 外层的 padding 与数据单元格一致，保证表头文字和数字右边缘对齐；固定图标尺寸确保切换零抖动
       <span class="block rounded px-0.5 py-0.5 text-right">
       <ButtonPrimitive
         type="button"
+        data-sort-header={headerProps.sortKey}
+        data-sort-dir={dir() ?? 'none'}
         onClick={() => toggleSort(headerProps.sortKey)}
         title={nextTitle()}
-        class="group inline-flex items-center gap-1 whitespace-nowrap tabular-nums text-muted-foreground transition-colors hover:text-foreground"
+        aria-label={`${headerProps.label}，当前${dir() === 'asc' ? '升序' : dir() === 'desc' ? '降序' : '默认顺序'}，点击${nextTitle()}`}
+        class={
+          'group inline-flex cursor-pointer items-center gap-1 whitespace-nowrap tabular-nums transition-colors hover:text-foreground ' +
+          (dir() ? 'text-foreground' : 'text-muted-foreground')
+        }
       >
         <Show
           when={dir()}
@@ -807,8 +806,8 @@ export function ServerListingBarChart(props: {
               return bins.length ? profilePath(bins, saleLo, saleHi, 2 / 3, 'up', ROW_LIMITS) : ''
             })
             return (
-              <div class="contents group cursor-pointer">
-                <span class="text-right tabular-nums whitespace-nowrap text-muted-foreground group-hover:bg-accent/5 rounded px-0.5 py-0.5">
+              <div class="contents group cursor-pointer" data-listing-row={item.server}>
+                <span class="text-right tabular-nums whitespace-nowrap text-muted-foreground group-hover:bg-accent/5 rounded px-0.5 py-0.5" data-listing-min={item.min}>
                   {formatGil(item.min)}
                 </span>
                 <span

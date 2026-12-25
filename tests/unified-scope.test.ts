@@ -172,7 +172,7 @@ describe('ScopeSelect model', () => {
 })
 
 describe('chart-logic adaptive behavior', () => {
-  test('unified China defaults to ascending min price, uses Chocobo blue unified color, and hides DC legend', () => {
+  test('unified China defaults to fixed canonical server order (independent of price/listingCount), uses Chocobo blue, and hides DC legend', () => {
     const chocoboBlue = getDcColorHex('陆行鸟')
     expect(chocoboBlue).toBe('#60a5fa')
     expect(UNIFIED_CHART_COLOR).toEqual({
@@ -194,20 +194,69 @@ describe('chart-logic adaptive behavior', () => {
         unified: true,
       })
 
+      // 默认排序统一为 null（固定服务器顺序）
       const defaultSort = getDefaultListingSortMode(resolved.unified)
-      expect(defaultSort).toEqual({ key: 'min', dir: 'asc' })
+      expect(defaultSort).toBeNull()
 
       const rows = [
-        { server: '红玉海', min: 500, saleP50: 480, listingCount: 20 },
-        { server: '水晶塔', min: 200, saleP50: 250, listingCount: 5 },
-        { server: '紫水栈桥', min: 300, saleP50: 0, listingCount: 12 },
+        { server: '水晶塔', min: 200, saleP50: 250, listingCount: 50 },
+        { server: '紫水栈桥', min: 300, saleP50: 0, listingCount: 30 },
+        { server: '白银乡', min: 400, saleP50: 420, listingCount: 10 },
+        { server: '红玉海', min: 500, saleP50: 480, listingCount: 5 },
       ]
-      const sorted = sortServerListingRows(rows, dir, '中国', defaultSort)
-      expect(sorted.map((r) => r.server)).toEqual(['水晶塔', '紫水栈桥', '红玉海'])
+      // 默认顺序：原陆行鸟(红玉海) → 原莫古力(白银乡) → 原猫小胖(紫水栈桥) → 原豆豆柴(水晶塔)，不受价格/挂单量影响
+      const defaultSorted = sortServerListingRows(rows, dir, '中国', defaultSort)
+      expect(defaultSorted.map((r) => r.server)).toEqual(['红玉海', '白银乡', '紫水栈桥', '水晶塔'])
 
-      expect(getNextListingSortMode(defaultSort, 'min', true)).toEqual({ key: 'min', dir: 'desc' })
-      expect(getNextListingSortMode({ key: 'min', dir: 'desc' }, 'min', true)).toEqual({ key: 'min', dir: 'asc' })
-      expect(getNextListingSortMode({ key: 'sale', dir: 'desc' }, 'sale', true)).toEqual({ key: 'min', dir: 'asc' })
+      // 显式按最低价升序/降序排序
+      expect(sortServerListingRows(rows, dir, '中国', { key: 'min', dir: 'asc' }).map((r) => r.server)).toEqual([
+        '水晶塔',
+        '紫水栈桥',
+        '白银乡',
+        '红玉海',
+      ])
+      expect(sortServerListingRows(rows, dir, '中国', { key: 'min', dir: 'desc' }).map((r) => r.server)).toEqual([
+        '红玉海',
+        '白银乡',
+        '紫水栈桥',
+        '水晶塔',
+      ])
+      // 按中位成交价排序时，无成交记录(saleP50=0)的行始终排在最后
+      expect(sortServerListingRows(rows, dir, '中国', { key: 'sale', dir: 'asc' }).map((r) => r.server)).toEqual([
+        '水晶塔',
+        '白银乡',
+        '红玉海',
+        '紫水栈桥',
+      ])
+      expect(sortServerListingRows(rows, dir, '中国', { key: 'sale', dir: 'desc' }).map((r) => r.server)).toEqual([
+        '红玉海',
+        '白银乡',
+        '水晶塔',
+        '紫水栈桥',
+      ])
+
+      // 统一三态循环：default(null) -> asc -> desc -> default(null)，跨列切换直接进新列 asc
+      for (const unified of [true, false]) {
+        const s1 = getNextListingSortMode(null, 'min', unified)
+        expect(s1).toEqual({ key: 'min', dir: 'asc' })
+        const s2 = getNextListingSortMode(s1, 'min', unified)
+        expect(s2).toEqual({ key: 'min', dir: 'desc' })
+        const s3 = getNextListingSortMode(s2, 'min', unified)
+        expect(s3).toBeNull()
+
+        const c1 = getNextListingSortMode(null, 'sale', unified)
+        expect(c1).toEqual({ key: 'sale', dir: 'asc' })
+        const c2 = getNextListingSortMode(c1, 'sale', unified)
+        expect(c2).toEqual({ key: 'sale', dir: 'desc' })
+        const c3 = getNextListingSortMode(c2, 'sale', unified)
+        expect(c3).toBeNull()
+
+        // 跨列点击：无论当前升序还是降序，点击另一列直接进入新列升序
+        expect(getNextListingSortMode({ key: 'min', dir: 'asc' }, 'sale', unified)).toEqual({ key: 'sale', dir: 'asc' })
+        expect(getNextListingSortMode({ key: 'min', dir: 'desc' }, 'sale', unified)).toEqual({ key: 'sale', dir: 'asc' })
+        expect(getNextListingSortMode({ key: 'sale', dir: 'asc' }, 'min', unified)).toEqual({ key: 'min', dir: 'asc' })
+        expect(getNextListingSortMode({ key: 'sale', dir: 'desc' }, 'min', unified)).toEqual({ key: 'min', dir: 'asc' })
+      }
 
       expect(getChartGroupOrder(dir, '中国', ['陆行鸟', '猫小胖'])).toEqual([])
       expect(getChartGroupColor(dir, '中国', '中国')).toEqual(UNIFIED_CHART_COLOR)
@@ -224,19 +273,21 @@ describe('chart-logic adaptive behavior', () => {
     }
   })
 
-  test('multi-DC Japan preserves DC grouping, toggleable legend, and multi-series scatter datasets', () => {
+  test('multi-DC Japan preserves canonical DC+world order, toggleable legend, and multi-series scatter datasets', () => {
     const dir = createWorldDirectory(MERGED_CN_DCS, ALL_WORLDS)
     const resolved = resolveChartScope(dir, 'Japan')
     expect(resolved.unified).toBe(false)
     expect(getDefaultListingSortMode(resolved.unified)).toBeNull()
 
     const rows = [
+      { server: 'Bahamut', min: 80, saleP50: 90, listingCount: 50 },
+      { server: 'Atomos', min: 150, saleP50: 160, listingCount: 40 },
       { server: 'Alexander', min: 100, saleP50: 120, listingCount: 30 },
       { server: 'Aegis', min: 500, saleP50: 480, listingCount: 10 },
     ]
     const sorted = sortServerListingRows(rows, dir, 'Japan', null)
-    // Default multi-DC order puts Elemental before Gaia regardless of lower price in Gaia
-    expect(sorted.map((r) => r.server)).toEqual(['Aegis', 'Alexander'])
+    // Default multi-DC order keeps Elemental(Aegis, Atomos) before Gaia(Alexander, Bahamut) in fixed directory order
+    expect(sorted.map((r) => r.server)).toEqual(['Aegis', 'Atomos', 'Alexander', 'Bahamut'])
     expect(getChartGroupOrder(dir, 'Japan', ['Gaia', 'Elemental'])).toEqual(['Elemental', 'Gaia'])
 
     const scatter = buildScatterDatasets(dir, 'Japan', [

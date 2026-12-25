@@ -1,4 +1,10 @@
-import { getDcColorHex, LEGACY_CHINA_DC_NAMES, type WorldDirectory } from '@xiv-market/shared'
+import {
+  CHINA_REGION,
+  getDcColorHex,
+  LEGACY_CHINA_DC_GROUPS,
+  LEGACY_CHINA_DC_NAMES,
+  type WorldDirectory,
+} from '@xiv-market/shared'
 
 export type ScopeKind = 'region' | 'dc' | 'world'
 export type ListingSortMode = null | { key: 'min' | 'sale'; dir: 'asc' | 'desc' }
@@ -64,14 +70,22 @@ export function resolveChartScope(directory: WorldDirectory, scope: string): Cha
   return { effectiveScope, scopeKind, region, unified }
 }
 
-export function getDefaultListingSortMode(unified: boolean): ListingSortMode {
-  return unified ? { key: 'min', dir: 'asc' } : null
+/**
+ * 挂单与成交分布默认始终使用「固定服务器顺序」（null），
+ * 无论国服统一互通区还是国际服多 DC 区域，切换物品时各服务器位置均保持固定以保留空间肌肉记忆。
+ */
+export function getDefaultListingSortMode(_unified?: boolean): ListingSortMode {
+  return null
 }
 
+/**
+ * 统一三态排序循环：默认(null) → 升序(asc) → 降序(desc) → 恢复默认(null)；
+ * 在按 A 列排序时点击 B 列，直接进入 B 列升序。
+ */
 export function getNextListingSortMode(
   current: ListingSortMode,
   clickedKey: 'min' | 'sale',
-  unified: boolean,
+  _unified?: boolean,
 ): ListingSortMode {
   if (!current || current.key !== clickedKey) {
     return { key: clickedKey, dir: 'asc' }
@@ -79,7 +93,7 @@ export function getNextListingSortMode(
   if (current.dir === 'asc') {
     return { key: clickedKey, dir: 'desc' }
   }
-  return getDefaultListingSortMode(unified)
+  return null
 }
 
 export function getWorldNamesInDc(directory: WorldDirectory, dcName: string): string[] {
@@ -169,6 +183,50 @@ export interface SortableServerRow {
   listingCount: number
 }
 
+const CANONICAL_CHINA_WORLD_ORDER = new Map<string, number>(
+  LEGACY_CHINA_DC_GROUPS.flatMap((group) => group.worldNames).map((name, idx) => [name, idx]),
+)
+
+function buildCanonicalServerOrder(directory: WorldDirectory, scope: string): Map<string, number> {
+  const { effectiveScope, scopeKind, region } = resolveChartScope(directory, scope)
+  const order = new Map<string, number>()
+  const add = (name: string | null | undefined) => {
+    if (name && !order.has(name)) order.set(name, order.size)
+  }
+
+  // 国服（无论上游是否合并为单大区）统一采用固定 28 服标准顺序（鸟→猪→猫→狗）
+  if (region === CHINA_REGION || effectiveScope === CHINA_REGION) {
+    for (const name of CANONICAL_CHINA_WORLD_ORDER.keys()) add(name)
+  }
+
+  const dcs = scopeKind === 'dc'
+    ? directory.dataCenters.filter((dc) => dc.name === effectiveScope)
+    : region
+      ? directory.dataCenters.filter((dc) => dc.region === region)
+      : directory.dataCenters
+
+  // 多 DC 区域按大区顺序依次排布各服（与目录/ScopeSelect 一致，完全不随挂单量浮动）
+  const orderedDcNames =
+    scopeKind === 'region' && region !== CHINA_REGION
+      ? getChartGroupOrder(directory, effectiveScope, dcs.map((dc) => dc.name))
+      : dcs.map((dc) => dc.name)
+  const dcByName = new Map(dcs.map((dc) => [dc.name, dc]))
+  for (const dcName of orderedDcNames) {
+    const dc = dcByName.get(dcName)
+    if (!dc) continue
+    for (const worldId of dc.worlds) {
+      add(directory.worldName(worldId))
+    }
+  }
+  for (const dc of dcs) {
+    for (const worldId of dc.worlds) {
+      add(directory.worldName(worldId))
+    }
+  }
+
+  return order
+}
+
 export function sortServerListingRows<T extends SortableServerRow>(
   rows: readonly T[],
   directory: WorldDirectory,
@@ -193,17 +251,14 @@ export function sortServerListingRows<T extends SortableServerRow>(
     return copy
   }
 
+  const canonicalOrder = buildCanonicalServerOrder(directory, scope)
   copy.sort((a, b) => {
-    const groupA = getChartGroupName(directory, scope, a.server)
-    const groupB = getChartGroupName(directory, scope, b.server)
-    const groupOrder = getChartGroupOrder(directory, scope, [groupA, groupB])
-    const orderA = groupOrder.indexOf(groupA)
-    const orderB = groupOrder.indexOf(groupB)
-    if (orderA !== orderB) return orderA - orderB
-    const dcA = directory.dcNameByWorldName(a.server) || '未知'
-    const dcB = directory.dcNameByWorldName(b.server) || '未知'
-    if (dcA !== dcB) return dcA.localeCompare(dcB)
-    return b.listingCount - a.listingCount
+    const idxA = canonicalOrder.get(a.server)
+    const idxB = canonicalOrder.get(b.server)
+    if (idxA !== undefined && idxB !== undefined) return idxA - idxB
+    if (idxA !== undefined) return -1
+    if (idxB !== undefined) return 1
+    return a.server.localeCompare(b.server, 'zh-CN')
   })
   return copy
 }
