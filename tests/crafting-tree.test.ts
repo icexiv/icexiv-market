@@ -837,6 +837,9 @@ describe('crafting-tree engine', () => {
     expect(panelSrc).toContain('MobileOverflowMenu')
     expect(panelSrc).toContain('MobileCraftBottomBar')
     expect(panelSrc).toContain('MobileLedgerQualitySwitch')
+    // 移动端所有可制作行共用唯一固定坐标的「自搓 ▾ / 直购 ▸」胶囊（第 1 行右端固定宽 h-6 w-[3.75rem]），不再分裂为两处位置
+    expect(panelSrc.match(/data-mobile-mode-toggle=\{row\.itemId\}/g)?.length).toBe(1)
+    expect(panelSrc).toContain('h-6 w-[3.75rem]')
     expect(mobileControlsSrc).toContain('data-mobile-job-pill="picker"')
     expect(mobileControlsSrc).toContain('data-mobile-more-actions')
     expect(mobileControlsSrc).toContain('data-mobile-craft-bar')
