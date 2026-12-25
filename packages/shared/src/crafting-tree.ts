@@ -1628,6 +1628,95 @@ export function solveCrossWorldPurchasePlans(
   }
 }
 
+/** 采购清单默认按服务器分组，方便直接跨服扫货（用户可手动切回按类别）。 */
+export const DEFAULT_SHOPPING_GROUP_BY_WORLD = true
+
+export interface CraftingShoppingGroup {
+  key: string
+  label: string
+  category?: CraftingShoppingCategory
+  dcName?: string | null
+  items: CraftingShoppingItem[]
+  subtotal: number
+}
+
+export interface GroupShoppingListOptions {
+  /** 按服务器分组（默认 DEFAULT_SHOPPING_GROUP_BY_WORLD = true） */
+  groupByWorld?: boolean
+  getWorldName?: (worldId: number) => string | null | undefined
+  /** 多 DC 区域返回大区名用于展示 DcBadge；统一互通区返回 null */
+  getDcName?: (worldId: number) => string | null | undefined
+}
+
+/**
+ * 将采购清单按服务器（默认）或按类别分组：
+ * - 按服务器：市场/水晶条目按所属服务器归组并按小计降序排列，其后依次追加「NPC 商店」与「未标明服务器 / 缺货」分组；
+ * - 按类别：依次为「市场板子」「NPC 商店」「水晶」，自动过滤空分组。
+ */
+export function groupCraftingShoppingList(
+  items: readonly CraftingShoppingItem[],
+  options: GroupShoppingListOptions = {},
+): CraftingShoppingGroup[] {
+  const byWorldMode = options.groupByWorld ?? DEFAULT_SHOPPING_GROUP_BY_WORLD
+  if (!byWorldMode) {
+    const sections: CraftingShoppingGroup[] = [
+      { key: 'market', label: '市场板子', category: 'market', items: [], subtotal: 0 },
+      { key: 'npc', label: 'NPC 商店', category: 'npc', items: [], subtotal: 0 },
+      { key: 'crystal', label: '水晶', category: 'crystal', items: [], subtotal: 0 },
+    ]
+    for (const item of items) {
+      const sec = sections.find((s) => s.category === item.category)!
+      sec.items.push(item)
+      sec.subtotal += item.totalPrice ?? 0
+    }
+    return sections.filter((s) => s.items.length > 0)
+  }
+
+  const byWorld = new Map<string, CraftingShoppingGroup>()
+  const npc: CraftingShoppingItem[] = []
+  const unknown: CraftingShoppingItem[] = []
+
+  for (const item of items) {
+    if (item.category === 'npc') {
+      npc.push(item)
+      continue
+    }
+    const worldName = item.worldId != null ? options.getWorldName?.(item.worldId) : null
+    if (!worldName) {
+      unknown.push(item)
+      continue
+    }
+    const dcName = item.worldId != null ? (options.getDcName?.(item.worldId) ?? null) : null
+    const key = `world:${item.worldId}`
+    const group = byWorld.get(key) ?? { key, label: worldName, dcName, items: [], subtotal: 0 }
+    group.items.push(item)
+    group.subtotal += item.totalPrice ?? 0
+    byWorld.set(key, group)
+  }
+
+  const sorted = Array.from(byWorld.values()).sort(
+    (a, b) => b.subtotal - a.subtotal || b.items.length - a.items.length,
+  )
+  if (npc.length) {
+    sorted.push({
+      key: 'npc',
+      label: 'NPC 商店',
+      category: 'npc',
+      items: npc,
+      subtotal: npc.reduce((s, i) => s + (i.totalPrice ?? 0), 0),
+    })
+  }
+  if (unknown.length) {
+    sorted.push({
+      key: 'unknown',
+      label: '未标明服务器 / 缺货',
+      items: unknown,
+      subtotal: unknown.reduce((s, i) => s + (i.totalPrice ?? 0), 0),
+    })
+  }
+  return sorted
+}
+
 export interface FormatShoppingListOptions {
   getItemName: (itemId: number) => string
   getWorldName?: (worldId: number) => string | null

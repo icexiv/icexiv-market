@@ -9,9 +9,11 @@ import {
   computeCraftingNodeTotalSavings,
   CRAFTING_TREE_MAX_DEPTH,
   CRAFTING_TREE_MAX_NODES,
+  DEFAULT_SHOPPING_GROUP_BY_WORLD,
   evaluateCraftingTree,
   formatShoppingListText,
   getNextToggleCraftMode,
+  groupCraftingShoppingList,
   isCraftingNodeExpanded,
   resolveScopedMarketQualityQuote,
   solveCrossWorldPurchasePlans,
@@ -846,5 +848,81 @@ describe('crafting-tree engine', () => {
     expect(mobileControlsSrc).toContain('data-mobile-tab="tree"')
     expect(mobileControlsSrc).toContain('data-mobile-tab="shopping"')
     expect(mobileControlsSrc).toContain('sm:hidden')
+
+    // 6. 采购清单默认按服务器分组，支持用户手动切回按类别
+    expect(DEFAULT_SHOPPING_GROUP_BY_WORLD).toBe(true)
+    expect(panelSrc).toContain('createSignal(DEFAULT_SHOPPING_GROUP_BY_WORLD)')
+    expect(panelSrc).toContain('data-shopping-mode-btn="world"')
+    expect(panelSrc).toContain('data-shopping-mode-btn="category"')
+    expect(panelSrc).toContain('setGroupByWorld(false)')
+  })
+
+  test('groups shopping list by world by default (handling NPC, out-of-stock, single-world scope, and category switch)', () => {
+    const provider = makeProvider(
+      {
+        7001: [
+          {
+            id: 1,
+            job: 0,
+            level: 100,
+            yield: 1,
+            ingredients: [
+              [7010, 4], // 紫水栈桥 200 -> 800
+              [7011, 2], // 摩杜纳 150 -> 300
+              [7012, 3], // NPC 10 Gil -> 30
+              [7013, 1], // 无报价/缺货
+              [2, 5],    // 水晶（紫水栈桥 20 -> 100）
+            ],
+          },
+        ],
+      },
+      { 7012: { gilShop: { price: 10 } } },
+    )
+    const prices = new Map([
+      makePrice(7001, 5000),
+      makePrice(7010, 200, { nqWorld: 1043, worldPrices: { 1043: { nq: 200 }, 1045: { nq: 260 } } }),
+      makePrice(7011, 150, { nqWorld: 1045, worldPrices: { 1045: { nq: 150 } } }),
+      makePrice(7012, 50, { nqWorld: 1043, worldPrices: { 1043: { nq: 50 } } }),
+      makePrice(2, 20, { nqWorld: 1043, worldPrices: { 1043: { nq: 20 }, 1045: { nq: 25 } } }),
+    ])
+    const res = evaluateCraftingTree(7001, prices, { includeCrystals: true }, provider)
+    const worlds: Record<number, string> = { 1043: '紫水栈桥', 1045: '摩杜纳' }
+
+    // 默认（不传 groupByWorld）：按服务器分组，按小计降序，随后 NPC 商店与未标明服务器/缺货
+    const byWorldDefault = groupCraftingShoppingList(res.shoppingList, {
+      getWorldName: (id) => worlds[id] ?? null,
+      getDcName: () => null,
+    })
+    expect(byWorldDefault.map((g) => g.key)).toEqual(['world:1043', 'world:1045', 'npc', 'unknown'])
+    expect(byWorldDefault[0]).toMatchObject({ label: '紫水栈桥', dcName: null, subtotal: 900 })
+    expect(byWorldDefault[0]!.items.map((i) => i.itemId)).toEqual([7010, 2])
+    expect(byWorldDefault[1]).toMatchObject({ label: '摩杜纳', subtotal: 300 })
+    expect(byWorldDefault[2]).toMatchObject({ label: 'NPC 商店', subtotal: 30 })
+    expect(byWorldDefault[3]).toMatchObject({ label: '未标明服务器 / 缺货', subtotal: 0 })
+    expect(byWorldDefault[3]!.items.map((i) => i.itemId)).toEqual([7013])
+
+    // 限定单服（仅 1045 摩杜纳）时，可用板子条目全部归入摩杜纳，缺货仍归入 unknown，NPC 不受单服限制
+    const singleWorldRes = evaluateCraftingTree(
+      7001,
+      prices,
+      { includeCrystals: true, allowedWorldIds: new Set([1045]) },
+      provider,
+    )
+    const singleWorldGroups = groupCraftingShoppingList(singleWorldRes.shoppingList, {
+      getWorldName: (id) => worlds[id] ?? null,
+      getDcName: () => '猫小胖',
+    })
+    expect(singleWorldGroups.map((g) => g.key)).toEqual(['world:1045', 'npc', 'unknown'])
+    expect(singleWorldGroups[0]).toMatchObject({ label: '摩杜纳', dcName: '猫小胖', subtotal: 4 * 260 + 2 * 150 + 5 * 25 })
+
+    // 手动切回按类别分组
+    const byCategory = groupCraftingShoppingList(res.shoppingList, {
+      groupByWorld: false,
+      getWorldName: (id) => worlds[id] ?? null,
+    })
+    expect(byCategory.map((g) => g.key)).toEqual(['market', 'npc', 'crystal'])
+    expect(byCategory[0]!.subtotal).toBe(1100)
+    expect(byCategory[1]!.subtotal).toBe(30)
+    expect(byCategory[2]!.subtotal).toBe(100)
   })
 })

@@ -9,6 +9,7 @@ import {
   computeCraftingNodeTotalSavings,
   copyTextToClipboard,
   CRAFT_JOB_ICON_IDS,
+  DEFAULT_SHOPPING_GROUP_BY_WORLD,
   formatShoppingListText,
   getCraftJobIconId,
   getCraftJobName,
@@ -17,6 +18,7 @@ import {
   getItemName,
   getLegacyChinaDcLabel,
   getNextToggleCraftMode,
+  groupCraftingShoppingList,
   isCraftingNodeExpanded,
   isItemsLoaded,
   resolveScopedMarketQualityQuote,
@@ -24,8 +26,6 @@ import {
   worldDirectory,
   type CraftingNodeOverride,
   type CraftingPurchaseScope,
-  type CraftingShoppingCategory,
-  type CraftingShoppingItem,
   type CraftingTreeResult,
   type CrossWorldPurchaseAnalysis,
   type EvaluatedCraftingNode,
@@ -335,7 +335,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
 
   const [narrowTab, setNarrowTab] = createSignal<CraftingPanelTab>('tree')
   const [checkedShopping, setCheckedShopping] = createSignal<ReadonlySet<number>>(new Set())
-  const [groupByWorld, setGroupByWorld] = createSignal(false)
+  const [groupByWorld, setGroupByWorld] = createSignal(DEFAULT_SHOPPING_GROUP_BY_WORLD)
   const [copiedAll, setCopiedAll] = createSignal(false)
 
   const ItemNameLink = (p: { href: string; class: string; children: JSX.Element }) => (
@@ -513,66 +513,14 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
     }
   })
 
-  // 采购清单分组视图
+  // 采购清单分组视图（默认按服务器分组，支持用户手动切换回按类别）
   const groupedShopping = createMemo(() => {
-    const items = props.result.shoppingList
     const currentDir = dir()
-    if (!groupByWorld()) {
-      const sections: { key: string; label: string; category: CraftingShoppingCategory; items: CraftingShoppingItem[]; subtotal: number }[] = [
-        { key: 'market', label: '市场板子', category: 'market', items: [], subtotal: 0 },
-        { key: 'npc', label: 'NPC 商店', category: 'npc', items: [], subtotal: 0 },
-        { key: 'crystal', label: '水晶', category: 'crystal', items: [], subtotal: 0 },
-      ]
-      for (const item of items) {
-        const sec = sections.find((s) => s.category === item.category)!
-        sec.items.push(item)
-        sec.subtotal += item.totalPrice ?? 0
-      }
-      return sections.filter((s) => s.items.length > 0)
-    }
-
-    const byWorld = new Map<string, { key: string; label: string; dcName?: string | null; items: CraftingShoppingItem[]; subtotal: number }>()
-    const npc: CraftingShoppingItem[] = []
-    const unknown: CraftingShoppingItem[] = []
-
-    for (const item of items) {
-      if (item.category === 'npc') {
-        npc.push(item)
-        continue
-      }
-      const worldName = item.worldId != null ? currentDir.worldName(item.worldId) : null
-      if (!worldName) {
-        unknown.push(item)
-        continue
-      }
-      const dcName = item.worldId != null && !currentDir.isUnifiedWorldId(item.worldId) ? currentDir.dcNameById(item.worldId) : null
-      const key = `world:${item.worldId}`
-      const group = byWorld.get(key) ?? { key, label: worldName, dcName, items: [], subtotal: 0 }
-      group.items.push(item)
-      group.subtotal += item.totalPrice ?? 0
-      byWorld.set(key, group)
-    }
-
-    const sorted = Array.from(byWorld.values()).sort(
-      (a, b) => b.subtotal - a.subtotal || b.items.length - a.items.length,
-    )
-    if (npc.length) {
-      sorted.push({
-        key: 'npc',
-        label: 'NPC 商店',
-        items: npc,
-        subtotal: npc.reduce((s, i) => s + (i.totalPrice ?? 0), 0),
-      })
-    }
-    if (unknown.length) {
-      sorted.push({
-        key: 'unknown',
-        label: '未标明服务器 / 缺货',
-        items: unknown,
-        subtotal: unknown.reduce((s, i) => s + (i.totalPrice ?? 0), 0),
-      })
-    }
-    return sorted
+    return groupCraftingShoppingList(props.result.shoppingList, {
+      groupByWorld: groupByWorld(),
+      getWorldName: (id) => currentDir.worldName(id),
+      getDcName: (id) => (currentDir.isUnifiedWorldId(id) ? null : currentDir.dcNameById(id)),
+    })
   })
 
   const handleCopyShoppingList = async () => {
@@ -1749,7 +1697,10 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
 
   // 渲染：采购清单（compactSide=true 为宽屏右列紧凑双行卡片适配；false 为单列全宽表格+移动端边到边账单风）
   const renderShoppingList = (compactSide: boolean) => (
-    <div class={compactSide ? 'min-w-0 space-y-2.5' : 'min-w-0 space-y-0 sm:space-y-2.5'}>
+    <div
+      data-shopping-group-mode={groupByWorld() ? 'world' : 'category'}
+      class={compactSide ? 'min-w-0 space-y-2.5' : 'min-w-0 space-y-0 sm:space-y-2.5'}
+    >
       <div
         class={
           compactSide
@@ -1791,17 +1742,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
               <div class="inline-flex rounded-md bg-muted p-0.5 text-[11px]" role="group" aria-label="采购清单分组方式">
                 <ButtonPrimitive
                   type="button"
-                  aria-pressed={!groupByWorld()}
-                  onClick={() => setGroupByWorld(false)}
-                  class={
-                    'h-6 cursor-pointer rounded px-2 font-medium transition-colors ' +
-                    (!groupByWorld() ? 'bg-background text-foreground shadow-2xs' : 'text-muted-foreground hover:text-foreground')
-                  }
-                >
-                  按类别
-                </ButtonPrimitive>
-                <ButtonPrimitive
-                  type="button"
+                  data-shopping-mode-btn="world"
                   aria-pressed={groupByWorld()}
                   onClick={() => setGroupByWorld(true)}
                   class={
@@ -1810,6 +1751,18 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                   }
                 >
                   按服务器
+                </ButtonPrimitive>
+                <ButtonPrimitive
+                  type="button"
+                  data-shopping-mode-btn="category"
+                  aria-pressed={!groupByWorld()}
+                  onClick={() => setGroupByWorld(false)}
+                  class={
+                    'h-6 cursor-pointer rounded px-2 font-medium transition-colors ' +
+                    (!groupByWorld() ? 'bg-background text-foreground shadow-2xs' : 'text-muted-foreground hover:text-foreground')
+                  }
+                >
+                  按类别
                 </ButtonPrimitive>
               </div>
 
@@ -1853,11 +1806,14 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
         <div class={compactSide ? 'space-y-2.5' : 'space-y-0 sm:space-y-3'}>
           <For each={groupedShopping()}>
             {(group) => (
-              <div class={compactSide ? 'overflow-hidden rounded-lg border border-border/80 bg-background' : 'overflow-hidden border-b border-border/70 bg-background last:border-b-0 sm:rounded-lg sm:border sm:border-border/80 sm:last:border-b'}>
+              <div
+                data-shopping-group={group.key}
+                class={compactSide ? 'overflow-hidden rounded-lg border border-border/80 bg-background' : 'overflow-hidden border-b border-border/70 bg-background last:border-b-0 sm:rounded-lg sm:border sm:border-border/80 sm:last:border-b'}
+              >
                 <div class="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/40 px-3 py-1.5 text-xs">
                   <div class="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
-                    <Show when={'dcName' in group && group.dcName}>
-                      <DcBadge dcName={(group as { dcName: string }).dcName} class="size-4 text-[10px]" />
+                    <Show when={group.dcName}>
+                      <DcBadge dcName={group.dcName!} class="size-4 text-[10px]" />
                     </Show>
                     <span class="truncate">{group.label}</span>
                     <span class="shrink-0 text-[11px] font-normal tabular-nums text-muted-foreground">
