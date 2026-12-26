@@ -135,8 +135,8 @@ export function Navbar(props: {
 
   return (
     <>
-      <header class="sticky top-0 z-50 w-full border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
-        <div class="mx-auto flex h-14 max-w-7xl items-center gap-2 px-3 sm:gap-3 sm:px-6 lg:px-8">
+      <header class="sticky top-0 z-50 h-14 w-full border-b border-border bg-background/95 backdrop-blur-md supports-[backdrop-filter]:bg-background/90">
+        <div class="mx-auto flex h-full max-w-7xl items-center gap-2 px-3 sm:gap-3 sm:px-6 lg:px-8">
           {/* 左侧统一菜单 / 跨站切换器：
               - 窄屏 (< md)：收拢站内导航（概览/物品/魔晶石）+ IceXIV 跨站切换 + 设置
               - 宽屏 (md+)：站内导航平铺展开到右侧，左侧保持同一个 IceXIV 跨站切换入口 */}
@@ -145,8 +145,6 @@ export function Navbar(props: {
               class="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-1.5 text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-8 sm:px-2"
               aria-label={activeNavLabel() ? `站点与导航菜单（当前：${activeNavLabel()}）` : '站点与导航菜单'}
             >
-              <IceXivCubeIcon class="hidden h-5 w-[19px] shrink-0 lg:block" />
-              <span class="hidden h-4 w-px shrink-0 bg-border lg:block" aria-hidden="true" />
               <img src={props.logoUrl} width="24" height="24" alt="" class="size-6 shrink-0 object-contain" />
               <span class="hidden text-sm font-semibold tracking-tight min-[350px]:inline sm:text-[15px]">Market</span>
               {isPro() && (
@@ -349,14 +347,14 @@ export function Navbar(props: {
               <Show
                 when={showRegionSelect()}
                 fallback={
-                  <span class="inline-flex h-9 min-w-15 items-center rounded-md border border-input bg-background px-2.5 text-sm text-foreground shadow-xs sm:h-8 sm:min-w-16 sm:px-3">
+                  <span class="inline-flex h-9 min-w-15 items-center rounded-lg border border-input bg-background px-2.5 text-sm text-foreground shadow-xs sm:h-8 sm:min-w-16 sm:px-3">
                     {selectedRegion()}
                   </span>
                 }
               >
                 <Suspense
                   fallback={
-                    <span class="inline-flex h-9 min-w-15 items-center rounded-md border border-input bg-background px-2.5 text-sm text-foreground shadow-xs sm:h-8 sm:min-w-16 sm:px-3">
+                    <span class="inline-flex h-9 min-w-15 items-center rounded-lg border border-input bg-background px-2.5 text-sm text-foreground shadow-xs sm:h-8 sm:min-w-16 sm:px-3">
                       {selectedRegion()}
                     </span>
                   }

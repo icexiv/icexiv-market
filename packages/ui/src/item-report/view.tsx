@@ -194,17 +194,50 @@ export function ItemReportView(props: ItemReportViewProps) {
   }
 
   let sentinelRef!: HTMLDivElement
+  let headerRef!: HTMLDivElement
+  const [unscrolledHeight, setUnscrolledHeight] = createSignal(0)
+  const [scrolledHeight, setScrolledHeight] = createSignal(0)
+
+  const stickySpacerHeight = () => {
+    if (!props.sticky || !isScrolled()) return 0
+    const expanded = unscrolledHeight()
+    if (expanded <= 0) return 0
+    const fallbackCompact =
+      typeof window !== 'undefined' && window.matchMedia('(min-width: 640px)').matches ? 57 : 53
+    const compact = scrolledHeight() > 0 ? scrolledHeight() : fallbackCompact
+    return Math.max(0, expanded - compact)
+  }
 
   onMount(() => {
     if (!props.sticky) return
+    const measureHeader = () => {
+      if (!headerRef) return
+      const height = Math.round(headerRef.getBoundingClientRect().height)
+      if (height <= 0) return
+      if (isScrolled()) setScrolledHeight(height)
+      else setUnscrolledHeight(height)
+    }
+    measureHeader()
+    const resizeObserver = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(measureHeader)
+      : null
+    if (headerRef && resizeObserver) resizeObserver.observe(headerRef)
+
     const observer = new IntersectionObserver(
       ([entry]) => {
-        setIsScrolled(!entry.isIntersecting)
+        const next = !entry.isIntersecting
+        if (next && !isScrolled()) {
+          measureHeader()
+        }
+        setIsScrolled(next)
       },
       { threshold: 0, rootMargin: '-56px 0px 0px 0px' }
     )
     if (sentinelRef) observer.observe(sentinelRef)
-    onCleanup(() => observer.disconnect())
+    onCleanup(() => {
+      observer.disconnect()
+      resizeObserver?.disconnect()
+    })
   })
 
   const marketData = () => props.market.data ?? null
@@ -395,22 +428,36 @@ export function ItemReportView(props: ItemReportViewProps) {
     : <span class="text-xs text-muted-foreground">{scope()}</span>
 
   return (
-    <div class="mx-auto max-w-7xl px-3 py-3 sm:px-6 sm:py-6 lg:px-8 md:py-8" data-item-report data-quality={qualityFilter()}>
-      {/* Sentinel: Intersection Observer 监听此元素是否离开视口 */}
+    <div data-item-report data-quality={qualityFilter()}>
+      {/* 顶部页面留白（位于 sentinel 之上，确保滚过留白后再进入吸顶态） */}
+      <div class="pt-3 sm:pt-6 md:pt-8" />
+
+      {/* Sentinel: Intersection Observer 监听此元素是否离开导航栏底边 */}
       <div ref={sentinelRef} class="h-px -mt-px" />
 
-      {/* Sticky Header */}
+      {/* Sticky Header: 外层全宽通栏，内层对齐 max-w-7xl 页面网格 */}
       <div
+        ref={headerRef}
+        data-sticky-header
+        data-scrolled={isScrolled() ? 'true' : 'false'}
         class={
-          (props.sticky ? 'sticky top-14 z-40 ' : '') +
-          '-mx-3 px-3 transition-[height,background-color,box-shadow,backdrop-filter] duration-300 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8 ' +
-          (hasItemActions()
-            ? (isScrolled()
-                ? 'flex h-13 items-center gap-x-2 bg-background/85 py-1.5 shadow-sm backdrop-blur-md sm:h-14 sm:gap-x-3 sm:py-2'
-                : 'mb-3 flex flex-col gap-2 py-2 sm:mb-6 sm:py-3 md:mb-8 md:h-20 md:flex-row md:items-center md:gap-x-3 md:py-4')
-            : ('flex items-center gap-x-2 sm:gap-x-3 ' + (isScrolled() ? 'h-14 bg-background/80 py-2 shadow-sm backdrop-blur-md' : 'mb-6 h-20 py-3 sm:mb-8 sm:py-4')))
+          (props.sticky ? 'sticky top-14 z-40 border-b ' : '') +
+          'w-full transition-[background-color,border-color,backdrop-filter] duration-200 ' +
+          (isScrolled()
+            ? 'border-border bg-background/95 backdrop-blur-md supports-[backdrop-filter]:bg-background/90'
+            : 'border-transparent bg-transparent')
         }
       >
+        <div
+          class={
+            'mx-auto max-w-7xl px-3 sm:px-6 lg:px-8 ' +
+            (hasItemActions()
+              ? (isScrolled()
+                  ? 'flex h-13 items-center gap-x-2 py-1.5 sm:h-14 sm:gap-x-3 sm:py-2'
+                  : 'flex flex-col gap-2 py-2 sm:py-3 md:h-20 md:flex-row md:items-center md:gap-x-3 md:py-4')
+              : ('flex items-center gap-x-2 sm:gap-x-3 ' + (isScrolled() ? 'h-14 py-2' : 'h-20 py-3 sm:py-4')))
+          }
+        >
         <Show when={hasItemActions()} fallback={
           <>
             {/* 返回按钮 */}
@@ -523,8 +570,24 @@ export function ItemReportView(props: ItemReportViewProps) {
             </div>
           </Show>
         </Show>
+        </div>
       </div>
 
+      {/* 吸顶高度补偿占位：保持吸顶切换前后文档流高度恒定，消除内容跳动与短页闪烁 */}
+      <Show when={props.sticky}>
+        <div
+          aria-hidden="true"
+          data-sticky-spacer
+          style={{ height: `${stickySpacerHeight()}px` }}
+        />
+      </Show>
+
+      <div
+        class={
+          'mx-auto max-w-7xl px-3 pb-3 sm:px-6 sm:pb-6 lg:px-8 md:pb-8 ' +
+          (hasItemActions() ? 'pt-3 sm:pt-6 md:pt-8' : 'pt-6 sm:pt-8')
+        }
+      >
       {props.beforeStats?.()}
 
       {/* 整页唯一顶层主 Tab：有制作配方时呈现「市场概览 | 合成分析」；无配方或截图端隐藏 Tab 栏直接展示市场概览 */}
@@ -989,6 +1052,7 @@ export function ItemReportView(props: ItemReportViewProps) {
         </div>
       </Show>
       </Show>
+      </div>
     </div>
   )
 }
