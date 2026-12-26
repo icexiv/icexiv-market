@@ -10,22 +10,23 @@
 
 - 只允许 `GET` / `HEAD`；白名单：
   - `/api/v2/marketable`、`/api/v2/data-centers`、`/api/v2/worlds`
-  - `/api/v2/aggregated/...`、`/api/v2/history/...`
+  - `/api/v2/aggregated/<scope>/<id,id,...>`、`/api/v2/history/<scope>/<id,id,...>`
   - `/api/v2/<world|dc|region>/<id,id,...>`
-  - `/healthz`
-- 只缓存 2xx；普通行情用 `MARKET_TTL`（默认 30 s），上游 `Cache-Control: max-age` 更短则采用更短的值。`marketable` 单独用 `MARKETABLE_TTL`（默认 1 h），`data-centers` / `worlds` 24 h。普通行情 TTL 不限制回源失败时旧副本的年龄。
-- 命中与未命中都返回 `x-proxy-cache: hit|miss`，命中额外带 `Age`，`Cache-Control` 按剩余 TTL 下发，浏览器/CDN 与本机缓存口径一致。
-- 上游请求走 reqwest 连接池（TLS 用 rustls，ALPN 协商 h2），复用同一连接，省掉每次 0.4–1.6 s 的握手。
-- 缓存为 FIFO 淘汰，容量 `CACHE_MAX_MB` / `CACHE_MAX_ENTRIES`；不落盘，进程重启即清空。
+  - `/healthz`、`/stats`
+- **压缩存储与内容协商**：向上游显式发送 `Accept-Encoding: gzip` 并关闭 `reqwest` 自动解压，缓存直接存储精确容量的 gzip 压缩体（上游未压缩的大响应 `>=512B` 在本地快速 gzip 后入缓存）；下游按客户端 `Accept-Encoding` 直接透传 `Content-Encoding: gzip` 或按需解压，始终下发 `Vary: Origin, Accept-Encoding` 与精确 `Content-Length`，与 Caddy `encode zstd gzip` 无双重压缩或长度冲突。
+- **分层 TTL**：只缓存 2xx（尊重 `Cache-Control: no-store/private`）；普通行情用 `MARKET_TTL`（默认 60 s）、成交历史 `/api/v2/history/*` 用 `HISTORY_TTL`（默认 300 s），上游 `Cache-Control: max-age` 更短则取更短值；`marketable` 用 `MARKETABLE_TTL`（默认 3600 s），`data-centers` / `worlds` 用 `STATIC_TTL`（默认 86400 s）。过期条目在 `STALE_TTL`（默认 600 s）内保留作上游失败兜底，超时后由周期清扫任务回收。
+- **缓存键归一化**：统一 `<scope>` 百分号编码十六进制大小写；多物品 `<ids>` 数值排序去重（`/api/v2/<scope>/<ids>` 与 `/api/v2/history/<scope>/<ids>` 保留逗号多物品结构语义）；按接口白名单保留合法 query 参数（含配方快照的 `fields`、挂单的 `listings`/`entries`/`hq`/`noGst`、历史的 `entriesWithin`/`minSalePrice` 等）并规范排序、`fields` 排序去重，剥离随机防缓存参数。
+- 命中与未命中都返回 `x-proxy-cache: hit|miss|stale`，命中额外带 `Age`，`Cache-Control` 按剩余 TTL 下发，浏览器/CDN 与本机缓存口径一致。
+- 上游请求走 reqwest 连接池（TLS 用 rustls，ALPN 协商 h2，开启 h2 PING 保活），复用同一连接，省掉每次 0.4–1.6 s 的握手；总超时由 `UPSTREAM_TIMEOUT`（默认 20 s）控制。
+- 缓存为 O(1) LRU 淘汰（优先清理超过 `STALE_TTL` 的死条目 → 已过期条目 → 最久未使用活跃条目），容量由 `CACHE_MAX_MB`（计入 key 与元数据开销）/ `CACHE_MAX_ENTRIES` 控制，单条压缩正文超过 `CACHE_MAX_ENTRY_KB`（默认 512 KiB）跳过缓存；不落盘，进程重启即清空。
 
 ## 异步与任务模型
 
 - `#[tokio::main]` 多线程运行时；每个连接一个 hyper 任务，处理函数全 async，不阻塞 worker。
-- 上游用 reqwest 的 async 客户端，连接池 + h2 多路复用：16 并发时实测只保持 3–4 条到 443 的连接（文档上限是每 IP 8 条）。
-- 同一 key 的并发未命中用 per-key `tokio::sync::Mutex` 归并，只有 leader 打上游，其余等结果。
-- 缓存与统计用 `std::sync::RwLock`/`Mutex`，临界区只有微秒级且不跨 `await` 持有。
-- **没有后台任务**：不预热、不定时清理、不做后台刷新。过期判断在读取时做，stale 兜底依赖过期条目还留在 map 里，淘汰在插入时顺带完成。
-- 已知缺陷：leader 的请求被客户端中断时，future 被 drop，`inflight` 里那条 key 不会被删除（每中断一次泄漏一个 Arc）。锁会随 future 释放，不会卡死；后续同 key 请求会重新取锁并自行拉取。
+- 上游用 reqwest 的 async 客户端，连接池 + h2 多路复用 + h2 keepalive PING：16 并发时实测只保持 3–4 条到 443 的连接（文档上限是每 IP 8 条）。
+- 同一 key 的并发未命中用 per-key `tokio::sync::Mutex` + RAII 守卫归并，只有 leader 打上游，其余等结果；即便客户端中途断开取消 future，最后一个持有者 drop 时也会自动移除 `inflight` 表项，不会泄漏。
+- 缓存与统计临界区只有微秒级且不跨 `await` 持有（解压在锁外执行）。
+- 轻量级后台清扫任务（默认每 `SWEEP_INTERVAL=60s` 一次）：仅清理超过 `STALE_TTL` 的死条目与过期 IP 限流桶并按需收缩容量，优雅退出时同步停止；不做预热或后台回源。
 
 ## 上游限速（按 Universalis 文档）
 
@@ -35,13 +36,13 @@
 
 | 项 | 做法 |
 | --- | --- |
-| 出站速率 | 令牌桶 `UPSTREAM_RPS`（默认 12）/ `UPSTREAM_BURST`（默认 20），留出余量；命中不经过限速器 |
-| 排队上限 | 每个未命中最多等 3 s，超出直接走 stale / 503，不无限堆积 |
+| 出站速率 | 预约式令牌桶 `UPSTREAM_RPS`（默认 8）/ `UPSTREAM_BURST`（默认 8），消除惊群与饥饿；命中不经过限速器 |
+| 排队上限 | 预计排队超过 `UPSTREAM_QUEUE_WAIT`（默认 4 s）时快速失败并回落 stale / 503，等待被取消时自动退还槽位 |
 | 429 | 读 `Retry-After`，否则指数退避（0.5 s 起，上限 8 s）；冷却期内不再打上游 |
-| 连接数 | `pool_max_idle_per_host(2)` + h2 复用（实测 3–4 条 < 8） |
-| User-Agent | `xiv-market-proxy/0.1 (+https://github.com/AzurIce/xiv-market)` |
-| 访客归因 | 把 Caddy 的 `X-Forwarded-For` 首跳转成 `CF-Connecting-IP` 发给上游 |
-| 观测 | `GET /stats` 输出 hits / shared / misses / stale / cooldown / errors / upstream_429 / 缓存占用 |
+| 连接数 | `pool_max_idle_per_host(2)` + h2 复用与 PING 保活（实测 3–4 条 < 8） |
+| User-Agent | `xiv-market-proxy/0.2 (+https://github.com/AzurIce/xiv-market)` |
+| 客户端归因 | 用 `X-Forwarded-For` 首跳做入站按 IP 限流（`IP_RPS`/`IP_BURST`）；不向上游伪造 `CF-Connecting-IP` |
+| 观测 | `GET /stats` 输出 hits / shared / misses / stale / cooldown / errors / upstream_429 / 缓存条目与占用 / 压缩与淘汰统计 / `inflight_entries` |
 
 改之前实测**16 并发就吃到 25 次 429**；加限速后：
 
@@ -89,12 +90,23 @@ caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
 | --- | --- | --- |
 | `LISTEN` | `127.0.0.1:18090` | 监听地址；不要绑公网，交给 Caddy |
 | `UPSTREAM` | `https://universalis.app` | 上游基地址（测试时可指到镜像） |
-| `CACHE_MAX_MB` | `64` | 缓存字节上限 |
+| `CACHE_MAX_MB` | `64` | 缓存内存上限（MiB，含 key 与元数据估算开销） |
 | `CACHE_MAX_ENTRIES` | `20000` | 缓存条目上限 |
-| `MARKET_TTL` | `30` | 普通行情的默认 TTL 和上限（秒） |
-| `MARKETABLE_TTL` | `3600` | 可交易物品 ID 表的 TTL |
+| `CACHE_MAX_ENTRY_KB` | `512` | 单条压缩后正文上限（KiB），超出跳过缓存以保护热数据 |
+| `MARKET_TTL` | `60` | 普通行情（`/api/v2/aggregated/*`、`/api/v2/<scope>/<ids>`）默认 TTL 与上限（秒） |
+| `HISTORY_TTL` | `300` | 成交历史（`/api/v2/history/*`）默认 TTL 与上限（秒） |
+| `MARKETABLE_TTL` | `3600` | 可交易物品 ID 表 `/api/v2/marketable` 的 TTL（秒） |
+| `STATIC_TTL` | `86400` | `/api/v2/data-centers`、`/api/v2/worlds` 的 TTL（秒） |
+| `STALE_TTL` | `600` | 过期后保留作上游异常兜底（stale-if-error）的最大窗口（秒） |
+| `UPSTREAM_TIMEOUT` | `20` | 单次上游请求总超时（秒，含建连、TTFB 与响应体传输） |
+| `UPSTREAM_CONNECT_TIMEOUT` | `5` | 上游 TCP+TLS 建连超时（秒） |
+| `UPSTREAM_QUEUE_WAIT` | `4` | 出站限速队列最大等待时间（秒），超出立即快速失败回落 stale / 503 |
 | `UPSTREAM_RPS` | `8` | 出站令牌桶速率（文档上限 25/s，留余量） |
 | `UPSTREAM_BURST` | `8` | 出站令牌桶容量 |
+| `IP_RPS` | `5` | 入站单 IP 限速速率 |
+| `IP_BURST` | `20` | 入站单 IP 突发容量 |
+| `SWEEP_INTERVAL` | `60` | 后台过期清理周期（秒） |
+| `MALLOC_ARENA_MAX` | systemd 设为 `2` | 限制 glibc malloc arena 数量，降低高并发下 RSS 碎片 |
 
 ## 压测
 

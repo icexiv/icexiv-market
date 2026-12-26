@@ -1,16 +1,27 @@
 //! 极小的 Universalis 反向代理：只放行行情相关路径，其余 404。
 //!
 //! 关键行为：
-//! - 上游连接复用（reqwest 连接池，TLS 走 ALPN，能协商到 h2），避免每次重付 TLS 握手；
-//! - 进程内缓存，普通行情 TTL 不超过本地上限，也不超过上游 `Cache-Control: max-age`；
-//! - 只缓存 2xx；命中与未命中都用 `x-proxy-cache` 标出来，方便压测与线上排查。
+//! - 上游连接复用（reqwest 连接池 + ALPN h2 + h2 PING 保活），显式请求 `Accept-Encoding: gzip` 且关闭自动解压；
+//! - 缓存直接存储精确容量的 gzip 压缩字节（上游未压缩的大响应在本地快速 gzip 后入缓存），大幅压低 RSS 并提升同内存条数；
+//! - 下游按客户端 `Accept-Encoding` 透传 `Content-Encoding: gzip` 或按需解压，始终下发 `Vary: Origin, Accept-Encoding`，与 Caddy `encode zstd gzip` 无双重压缩或 `Content-Length` 冲突；
+//! - 进程内 O(1) LRU 缓存，支持按接口分层 TTL（普通行情 / history / marketable / 静态接口）、单条超大响应保护、有限窗口 stale-if-error 兜底及周期性过期回收；
+//! - 规范化缓存键（多物品 ID 排序去重、白名单 query 参数保留与规范排序、`fields` 列表排序去重）；
+//! - 只缓存 2xx；命中与未命中均通过 `x-proxy-cache` 标出，`/stats` 暴露详细运行指标。
 //!
 //! 子命令 `bench` 用同一套 HTTP 客户端压测任意 URL（本服务或上游直连），
 //! 保证"代理 vs 直连"的对比是同一个栈。
 
-use std::collections::{HashMap, VecDeque};
+mod cache;
+mod config;
+mod encoding;
+#[cfg(test)]
+mod integration_tests;
+mod limiter;
+mod normalize;
+
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -20,61 +31,38 @@ use axum::response::{IntoResponse, Response};
 use axum::Router;
 use bytes::Bytes;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
+
+use crate::cache::{Cache, Entry, InsertOutcome};
+use crate::config::Config;
+use crate::encoding::{
+    accepts_gzip, compress_gzip, decompress_gzip, is_gzip_magic, StoredEncoding,
+    COMPRESS_MIN_BYTES, MAX_DECOMPRESS_BYTES,
+};
+use crate::limiter::{Gate, IpLimiter, Limiter};
+use crate::normalize::{is_allowed, is_no_store, normalize_key, ttl_for};
 
 const HIT: &str = "hit";
 const MISS: &str = "miss";
+const STALE: &str = "stale";
 const ALLOWED_ORIGINS: &[&str] = &[
     "https://market.icexiv.top",
     "https://market-stage.icexiv.top",
 ];
 
-struct App {
+type InflightMap = Arc<Mutex<HashMap<Arc<str>, Arc<tokio::sync::Mutex<()>>>>>;
+
+pub struct App {
     client: reqwest::Client,
-    upstream: String,
-    cache: std::sync::RwLock<Cache>,
+    config: Config,
+    cache: Mutex<Cache>,
     /// 同一个 key 并发未命中时只打一次上游，其余请求等第一个结果
-    inflight: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    inflight: InflightMap,
     /// 上游出站限速：Universalis 文档给的是 25 req/s（突发 50）、每 IP 最多 8 条连接
     limiter: Limiter,
     /// 入站按 IP 限速，防止单 IP 刷爆上游额度
     ip_limiter: IpLimiter,
     stats: Stats,
-    market_ttl: Duration,
-    marketable_ttl: Duration,
-}
-
-struct IpLimiter {
-    buckets: std::sync::Mutex<HashMap<String, (f64, Instant)>>,
-    rate: f64,
-    burst: f64,
-}
-
-impl IpLimiter {
-    fn new(rate: f64, burst: f64) -> Self {
-        Self {
-            buckets: std::sync::Mutex::new(HashMap::new()),
-            rate,
-            burst,
-        }
-    }
-
-    fn check(&self, ip: &str) -> bool {
-        let mut buckets = self.buckets.lock().unwrap();
-        let now = Instant::now();
-        if buckets.len() > 10_000 {
-            buckets.retain(|_, (_, last)| now.saturating_duration_since(*last) < Duration::from_secs(60));
-        }
-        let entry = buckets.entry(ip.to_owned()).or_insert((self.burst, now));
-        let elapsed = now.saturating_duration_since(entry.1).as_secs_f64();
-        entry.0 = (entry.0 + elapsed * self.rate).min(self.burst);
-        entry.1 = now;
-        if entry.0 >= 1.0 {
-            entry.0 -= 1.0;
-            true
-        } else {
-            false
-        }
-    }
 }
 
 #[derive(Default)]
@@ -86,260 +74,93 @@ struct Stats {
     cooldown: AtomicU64,
     errors: AtomicU64,
     too_many_requests: AtomicU64,
+    upstream_gzip_passthrough: AtomicU64,
+    upstream_recompressed: AtomicU64,
+    downstream_decompressions: AtomicU64,
 }
 
-/// 令牌桶 + 429 冷却。
-/// 命中不走这里，所以实际出站请求量只由未命中决定；桶负责把突发压到文档的上限以下。
-struct Limiter {
-    inner: std::sync::Mutex<Bucket>,
-    rate: f64,
-    burst: f64,
+/// RAII 并发归并守卫：无论正常结束、返回错误还是客户端断开取消 future，
+/// 最后一个持有者 drop 时必然清理 `inflight` 表项，彻底杜绝泄漏。
+struct InflightGuard {
+    inflight: InflightMap,
+    key: Arc<str>,
+    lock: Arc<tokio::sync::Mutex<()>>,
 }
 
-struct Bucket {
-    tokens: f64,
-    last: Instant,
-    cooldown_until: Option<Instant>,
-    consecutive_429: u32,
-}
-
-enum Gate {
-    Ready,
-    /// 上游正在 429 冷却期，别再去撞
-    Cooling(Duration),
-    /// 排队超时（上游被限速或很慢）
-    Timeout,
-}
-
-impl Limiter {
-    fn new(rate: f64, burst: f64) -> Self {
+impl InflightGuard {
+    fn enter(inflight: &InflightMap, key: Arc<str>) -> Self {
+        let lock = {
+            let mut map = inflight.lock().unwrap();
+            map.entry(key.clone())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
         Self {
-            inner: std::sync::Mutex::new(Bucket {
-                tokens: burst,
-                last: Instant::now(),
-                cooldown_until: None,
-                consecutive_429: 0,
-            }),
-            rate,
-            burst,
+            inflight: inflight.clone(),
+            key,
+            lock,
         }
     }
 
-    async fn acquire(&self, max_wait: Duration) -> Gate {
-        let deadline = Instant::now() + max_wait;
-        loop {
-            let wait = {
-                let mut bucket = self.inner.lock().unwrap();
-                let now = Instant::now();
-                if let Some(until) = bucket.cooldown_until {
-                    if until > now {
-                        return Gate::Cooling(until - now);
-                    }
-                    bucket.cooldown_until = None;
-                }
-                let elapsed = now.saturating_duration_since(bucket.last).as_secs_f64();
-                bucket.tokens = (bucket.tokens + elapsed * self.rate).min(self.burst);
-                bucket.last = now;
-                if bucket.tokens >= 1.0 {
-                    bucket.tokens -= 1.0;
-                    return Gate::Ready;
-                }
-                Duration::from_secs_f64((1.0 - bucket.tokens) / self.rate)
-            };
-            if Instant::now() + wait > deadline {
-                return Gate::Timeout;
-            }
-            tokio::time::sleep(wait).await;
-        }
-    }
-
-    /// 429 后进入冷却；连续撞墙时间递增，最长 8 s。
-    /// 同一批并发请求会一起收到 429，已经在冷却就不重复叠加。
-    fn penalize(&self, retry_after: Option<Duration>) {
-        let mut bucket = self.inner.lock().unwrap();
-        let now = Instant::now();
-        if bucket.cooldown_until.is_some_and(|until| until > now) {
-            return;
-        }
-        bucket.consecutive_429 = bucket.consecutive_429.saturating_add(1);
-        let backoff = retry_after
-            .unwrap_or_else(|| Duration::from_millis(500 * 2u64.pow(bucket.consecutive_429.min(4))))
-            .min(Duration::from_secs(8));
-        bucket.cooldown_until = Some(now + backoff);
-    }
-
-    fn reward(&self) {
-        self.inner.lock().unwrap().consecutive_429 = 0;
+    async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.lock.lock().await
     }
 }
 
-struct Entry {
-    status: u16,
-    content_type: Option<HeaderValue>,
-    body: Bytes,
-    stored: Instant,
-    expires: Instant,
-    ttl: Duration,
-}
-
-struct Cache {
-    map: HashMap<String, Entry>,
-    order: VecDeque<String>,
-    bytes: usize,
-    max_bytes: usize,
-    max_entries: usize,
-}
-
-impl Cache {
-    fn new(max_bytes: usize, max_entries: usize) -> Self {
-        Self { map: HashMap::new(), order: VecDeque::new(), bytes: 0, max_bytes, max_entries }
-    }
-
-    fn get(&self, key: &str) -> Option<&Entry> {
-        self.map.get(key).filter(|entry| entry.expires > Instant::now())
-    }
-
-    /// 忽略过期时间取缓存：上游失败时用它兜底，避免用户看到 502
-    fn get_stale(&self, key: &str) -> Option<&Entry> {
-        self.map.get(key)
-    }
-
-    fn insert(&mut self, key: String, entry: Entry) {
-        let size = entry.body.len();
-        let already = self.map.contains_key(&key);
-        if let Some(old) = self.map.remove(&key) {
-            self.bytes = self.bytes.saturating_sub(old.body.len());
-        }
-        self.bytes += size;
-        self.map.insert(key.clone(), entry);
-        if !already {
-            self.order.push_back(key);
-        }
-        // FIFO 淘汰；条目过期后不主动清理，插入时顺带丢掉最旧的，够用且简单
-        while (self.bytes > self.max_bytes || self.map.len() > self.max_entries) && !self.order.is_empty() {
-            let victim = self.order.pop_front().unwrap();
-            if let Some(entry) = self.map.remove(&victim) {
-                self.bytes = self.bytes.saturating_sub(entry.body.len());
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        let mut map = self.inflight.lock().unwrap();
+        if let Some(current) = map.get(&self.key) {
+            // 仅剩 map 中一份 + 本 guard 中一份时，说明无其他等待者，安全移除
+            if Arc::ptr_eq(current, &self.lock) && Arc::strong_count(current) == 2 {
+                map.remove(&self.key);
             }
         }
-    }
-}
-
-fn env_secs(key: &str, default: u64) -> Duration {
-    std::env::var(key).ok().and_then(|v| v.parse().ok()).map(Duration::from_secs).unwrap_or(Duration::from_secs(default))
-}
-
-fn env_usize(key: &str, default: usize) -> usize {
-    std::env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
-}
-
-/// 只允许行情相关的 GET 路径，避免被当成通用代理滥用。
-fn is_allowed(path: &str) -> bool {
-    if matches!(path, "/api/v2/marketable" | "/api/v2/data-centers" | "/api/v2/worlds") {
-        return true;
-    }
-    if path.starts_with("/api/v2/aggregated/") || path.starts_with("/api/v2/history/") {
-        return true;
-    }
-    // /api/v2/<world|dc|region>/<itemId,itemId,...>
-    let rest = match path.strip_prefix("/api/v2/") {
-        Some(rest) => rest,
-        None => return false,
-    };
-    let mut parts = rest.split('/');
-    let scope = parts.next().unwrap_or_default();
-    let ids = parts.next().unwrap_or_default();
-    !scope.is_empty() && parts.next().is_none() && !ids.is_empty()
-        && ids.chars().all(|c| c.is_ascii_digit() || c == ',')
-}
-
-fn parse_max_age(cache_control: Option<&str>) -> Option<Duration> {
-    let value = cache_control?;
-    value.split(',').find_map(|part| {
-        let part = part.trim();
-        let rest = part.strip_prefix("max-age=")?;
-        rest.parse::<u64>().ok().map(Duration::from_secs)
-    })
-}
-
-fn ttl_for(path: &str, cache_control: Option<&str>, market_ttl: Duration, marketable_ttl: Duration) -> Duration {
-    if matches!(path, "/api/v2/data-centers" | "/api/v2/worlds") {
-        return Duration::from_secs(24 * 60 * 60);
-    }
-    if path == "/api/v2/marketable" {
-        return marketable_ttl;
-    }
-    parse_max_age(cache_control)
-        .map_or(market_ttl, |upstream_ttl| upstream_ttl.min(market_ttl))
-}
-
-#[cfg(test)]
-mod ttl_tests {
-    use super::*;
-
-    #[test]
-    fn market_ttl_is_the_fallback_and_upper_bound() {
-        let market_ttl = Duration::from_secs(30);
-        let marketable_ttl = Duration::from_secs(3600);
-        let path = "/api/v2/aggregated/%E4%B8%AD%E5%9B%BD/5710";
-        for (header, seconds) in [
-            (None, 30),
-            (Some("public, max-age=300"), 30),
-            (Some("max-age=10"), 10),
-            (Some("max-age=0"), 0),
-            (Some("max-age=invalid"), 30),
-        ] {
-            assert_eq!(ttl_for(path, header, market_ttl, marketable_ttl), Duration::from_secs(seconds));
-        }
-        for path in ["/api/v2/data-centers", "/api/v2/worlds"] {
-            assert_eq!(ttl_for(path, None, market_ttl, marketable_ttl), Duration::from_secs(86400));
-        }
-        assert_eq!(ttl_for("/api/v2/marketable", None, market_ttl, marketable_ttl), marketable_ttl);
-    }
-}
-
-/// 只保留白名单查询参数（目前只有 history 的 entriesWithin），避免随机 query 穿透缓存。
-fn normalize_key(path: &str, query: Option<&str>) -> String {
-    if path.starts_with("/api/v2/history/") {
-        if let Some(q) = query {
-            for pair in q.split('&') {
-                if let Some(val) = pair.strip_prefix("entriesWithin=") {
-                    if !val.is_empty() && val.chars().all(|c| c.is_ascii_digit()) {
-                        return format!("{path}?entriesWithin={val}");
-                    }
-                }
-            }
+        if map.is_empty() && map.capacity() > 256 {
+            map.shrink_to_fit();
         }
     }
-    path.to_owned()
 }
 
-fn build_response(entry: &Entry, cache: &str, age: Option<Duration>, origin: Option<&str>) -> Response {
-    let stale = cache == "stale";
-    let max_age = if stale {
-        30
-    } else {
-        entry.expires.saturating_duration_since(Instant::now()).as_secs()
-    };
-    let mut builder = Response::builder()
-        .status(StatusCode::from_u16(entry.status).unwrap_or(StatusCode::OK))
-        .header(header::CACHE_CONTROL, format!("public, max-age={max_age}"))
-        .header("x-proxy-cache", cache);
-    if let Some(origin) = origin {
-        builder = builder
-            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
-            .header(header::VARY, "Origin");
+impl App {
+    fn new(config: Config) -> Result<Arc<Self>, reqwest::Error> {
+        let client = reqwest::Client::builder()
+            // 显式关闭 reqwest 自动解压，直接拿上游压缩字节透传/缓存，避免大 JSON 解压内存膨胀
+            .no_gzip()
+            // 上游文档要求每 IP 最多 8 条连接；h2 会在一条连接上复用，留 2 条足够
+            .pool_max_idle_per_host(2)
+            .pool_idle_timeout(Duration::from_secs(60))
+            .tcp_keepalive(Duration::from_secs(30))
+            .connect_timeout(config.upstream_connect_timeout)
+            .http2_keep_alive_interval(Some(Duration::from_secs(30)))
+            .http2_keep_alive_timeout(Duration::from_secs(10))
+            .http2_keep_alive_while_idle(true)
+            .user_agent("xiv-market-proxy/0.2 (+https://github.com/AzurIce/xiv-market)")
+            .build()?;
+
+        let cache = Cache::new(
+            config.cache_max_bytes,
+            config.cache_max_entries,
+            config.cache_max_entry_bytes,
+        );
+        let limiter = Limiter::new(config.upstream_rps, config.upstream_burst);
+        let ip_limiter = IpLimiter::new(config.ip_rps, config.ip_burst);
+
+        Ok(Arc::new(Self {
+            client,
+            config,
+            cache: Mutex::new(cache),
+            inflight: Arc::new(Mutex::new(HashMap::new())),
+            limiter,
+            ip_limiter,
+            stats: Stats::default(),
+        }))
     }
-    if let Some(content_type) = &entry.content_type {
-        builder = builder.header(header::CONTENT_TYPE, content_type.clone());
-    }
-    if let Some(age) = age {
-        builder = builder.header(header::AGE, age.as_secs().to_string());
-    }
-    if stale {
-        builder = builder.header(header::WARNING, "110 - \"Response is Stale\"");
-    }
-    builder.body(Body::from(entry.body.clone())).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+struct FetchSuccess {
+    entry: Entry,
+    cacheable: bool,
 }
 
 struct FetchError {
@@ -353,14 +174,18 @@ fn parse_retry_after(response: &reqwest::Response) -> Option<Duration> {
         .headers()
         .get(header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
         .map(Duration::from_secs)
 }
 
-async fn fetch(app: &App, path_and_query: &str) -> Result<Entry, FetchError> {
-    let url = format!("{}{}", app.upstream, path_and_query);
+async fn fetch(app: &App, path_and_query: &str) -> Result<FetchSuccess, FetchError> {
+    let url = format!("{}{}", app.config.upstream, path_and_query);
     // 不要自己塞 CF-Connecting-IP：那是 Cloudflare 的保留头，客户端伪造会被直接 403
-    let request = app.client.get(&url).timeout(Duration::from_secs(10));
+    let request = app
+        .client
+        .get(&url)
+        .header(header::ACCEPT_ENCODING, "gzip")
+        .timeout(app.config.upstream_timeout);
     let response = request.send().await.map_err(|e| FetchError {
         status: None,
         retry_after: None,
@@ -375,53 +200,208 @@ async fn fetch(app: &App, path_and_query: &str) -> Result<Entry, FetchError> {
             message: format!("upstream status {}", status.as_u16()),
         });
     }
+
     let content_type = response.headers().get(header::CONTENT_TYPE).cloned();
     let cache_control = response
         .headers()
         .get(header::CACHE_CONTROL)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let body = response.bytes().await.map_err(|e| FetchError {
+    let content_encoding = response
+        .headers()
+        .get(header::CONTENT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .map(|v| v.trim().to_ascii_lowercase());
+
+    let raw = response.bytes().await.map_err(|e| FetchError {
         status: None,
         retry_after: None,
         message: format!("body: {e}"),
     })?;
-    // 用请求路径（不含查询串）判断 TTL；普通行情采用本地上限与上游 max-age 中较短者。
+
+    let (encoding, body) = match content_encoding.as_deref() {
+        None | Some("") | Some("identity") => {
+            if raw.len() >= COMPRESS_MIN_BYTES {
+                match compress_gzip(&raw) {
+                    Ok(compressed) if compressed.len() < raw.len() => {
+                        app.stats
+                            .upstream_recompressed
+                            .fetch_add(1, Ordering::Relaxed);
+                        (StoredEncoding::Gzip, compressed)
+                    }
+                    _ => (StoredEncoding::Identity, Bytes::copy_from_slice(&raw)),
+                }
+            } else {
+                (StoredEncoding::Identity, Bytes::copy_from_slice(&raw))
+            }
+        }
+        Some("gzip") | Some("x-gzip") => {
+            if raw.is_empty() {
+                (StoredEncoding::Identity, Bytes::new())
+            } else if is_gzip_magic(&raw) {
+                app.stats
+                    .upstream_gzip_passthrough
+                    .fetch_add(1, Ordering::Relaxed);
+                // 复制为精确容量的独立 Bytes，立刻释放 hyper 底层读缓冲区，杜绝小响应钉死大缓冲
+                (StoredEncoding::Gzip, Bytes::copy_from_slice(&raw))
+            } else {
+                return Err(FetchError {
+                    status: None,
+                    retry_after: None,
+                    message: "upstream invalid gzip payload".to_owned(),
+                });
+            }
+        }
+        Some(other) => {
+            return Err(FetchError {
+                status: None,
+                retry_after: None,
+                message: format!("upstream unsupported content-encoding: {other}"),
+            });
+        }
+    };
+
     let path = path_and_query.split('?').next().unwrap_or("");
-    let ttl = ttl_for(path, cache_control.as_deref(), app.market_ttl, app.marketable_ttl);
+    let ttl = ttl_for(path, cache_control.as_deref(), &app.config.ttl);
+    let cacheable = !is_no_store(cache_control.as_deref());
     let now = Instant::now();
-    Ok(Entry {
-        status: status.as_u16(),
-        content_type,
-        body,
-        stored: now,
-        expires: now + ttl,
-        ttl,
+    Ok(FetchSuccess {
+        entry: Entry {
+            status: status.as_u16(),
+            content_type,
+            encoding,
+            body,
+            stored: now,
+            expires: now + ttl,
+            stale_until: now + ttl + app.config.ttl.stale,
+            ttl,
+        },
+        cacheable,
     })
 }
 
-fn stale_or_error(app: &App, key: &str, error: &FetchError, started: Instant, method: &Method, status: StatusCode, origin: Option<&str>) -> Response {
-    let stale = app.cache.read().unwrap().get_stale(key).map(|entry| {
-        let age = entry.stored.elapsed();
-        (build_response(entry, "stale", Some(age), origin), entry.body.len())
-    });
-    match stale {
-        Some((response, size)) => {
+fn build_response(
+    entry: &Entry,
+    cache: &str,
+    age: Option<Duration>,
+    origin: Option<&str>,
+    client_accepts_gzip: bool,
+    stats: &Stats,
+) -> (Response, usize, &'static str) {
+    let stale = cache == STALE;
+    let (body, emit_gzip, wire_mode) = match (entry.encoding, client_accepts_gzip) {
+        (StoredEncoding::Gzip, true) => (entry.body.clone(), true, "gzip"),
+        (StoredEncoding::Gzip, false) => match decompress_gzip(&entry.body, MAX_DECOMPRESS_BYTES) {
+            Ok(plain) => {
+                stats
+                    .downstream_decompressions
+                    .fetch_add(1, Ordering::Relaxed);
+                (plain, false, "gzip->plain")
+            }
+            Err(err) => {
+                eprintln!("gzip decode error for cached entry: {err}");
+                let resp = (StatusCode::BAD_GATEWAY, "cached body decode error").into_response();
+                return (resp, 0, "decode-err");
+            }
+        },
+        (StoredEncoding::Identity, _) => (entry.body.clone(), false, "identity"),
+    };
+
+    let wire_len = body.len();
+    let max_age = if stale {
+        30
+    } else {
+        entry
+            .expires
+            .saturating_duration_since(Instant::now())
+            .as_secs()
+    };
+
+    let mut builder = Response::builder()
+        .status(StatusCode::from_u16(entry.status).unwrap_or(StatusCode::OK))
+        .header(header::CACHE_CONTROL, format!("public, max-age={max_age}"))
+        .header("x-proxy-cache", cache)
+        // 始终声明 Vary: Origin, Accept-Encoding，保证浏览器/CDN 与 Caddy `encode` 不会混用压缩或 CORS 变体
+        .header(header::VARY, "Origin, Accept-Encoding");
+
+    if emit_gzip {
+        builder = builder.header(header::CONTENT_ENCODING, "gzip");
+    }
+    if let Some(origin) = origin {
+        builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+    }
+    if let Some(content_type) = &entry.content_type {
+        builder = builder.header(header::CONTENT_TYPE, content_type.clone());
+    }
+    if let Some(age) = age {
+        builder = builder.header(header::AGE, age.as_secs().to_string());
+    }
+    if stale {
+        builder = builder.header(header::WARNING, "110 - \"Response is Stale\"");
+    }
+
+    let response = builder
+        .body(Body::from(body))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    (response, wire_len, wire_mode)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stale_or_error(
+    app: &App,
+    key: &str,
+    error: &FetchError,
+    started: Instant,
+    method: &Method,
+    status: StatusCode,
+    origin: Option<&str>,
+    client_accepts_gzip: bool,
+) -> Response {
+    let stale_entry = app.cache.lock().unwrap().get_stale(key, Instant::now());
+    match stale_entry {
+        Some(entry) => {
+            let age = entry.stored.elapsed();
+            let (response, wire_len, wire_mode) = build_response(
+                &entry,
+                STALE,
+                Some(age),
+                origin,
+                client_accepts_gzip,
+                &app.stats,
+            );
             app.stats.stale.fetch_add(1, Ordering::Relaxed);
             eprintln!(
-                "{} {} cache=stale {:?} {}B after {}",
+                "{} {} cache=stale enc={} {:?} {}B (stored {}B) after {}",
                 method,
                 key,
+                wire_mode,
                 started.elapsed(),
-                size,
+                wire_len,
+                entry.body.len(),
                 error.message
             );
             response
         }
         None => {
             app.stats.errors.fetch_add(1, Ordering::Relaxed);
-            eprintln!("{} {} upstream-error {:?} {}", method, key, started.elapsed(), error.message);
+            eprintln!(
+                "{} {} upstream-error {:?} {}",
+                method,
+                key,
+                started.elapsed(),
+                error.message
+            );
             let mut response = (status, error.message.clone()).into_response();
+            response
+                .headers_mut()
+                .insert(header::VARY, HeaderValue::from_static("Origin"));
+            if let Some(origin) = origin {
+                if let Ok(value) = HeaderValue::from_str(origin) {
+                    response
+                        .headers_mut()
+                        .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+                }
+            }
             if let Some(retry_after) = error.retry_after {
                 if let Ok(value) = HeaderValue::from_str(&retry_after.as_secs().to_string()) {
                     response.headers_mut().insert(header::RETRY_AFTER, value);
@@ -436,6 +416,7 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response {
     let method = request.method().clone();
     let uri = request.uri().clone();
     let path = uri.path().to_owned();
+    let client_accepts_gzip = accepts_gzip(request.headers());
     let origin = request
         .headers()
         .get(header::ORIGIN)
@@ -468,18 +449,27 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response {
         return (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response();
     }
 
-    let key = normalize_key(&path, uri.query());
+    let key: Arc<str> = Arc::from(normalize_key(&path, uri.query()));
     let started = Instant::now();
 
-    if let Some(entry) = app.cache.read().unwrap().get(&key) {
+    if let Some(entry) = app.cache.lock().unwrap().get(&key, Instant::now()) {
         let age = entry.stored.elapsed();
         app.stats.hits.fetch_add(1, Ordering::Relaxed);
-        let response = build_response(entry, HIT, Some(age), origin.as_deref());
+        let (response, wire_len, wire_mode) = build_response(
+            &entry,
+            HIT,
+            Some(age),
+            origin.as_deref(),
+            client_accepts_gzip,
+            &app.stats,
+        );
         eprintln!(
-            "{} {} cache=hit {:?} {}B ttl={}s",
+            "{} {} cache=hit enc={} {:?} {}B (stored {}B) ttl={}s",
             method,
             key,
+            wire_mode,
             started.elapsed(),
+            wire_len,
             entry.body.len(),
             entry.ttl.as_secs()
         );
@@ -487,27 +477,36 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response {
     }
 
     // 未命中：同一个 key 只允许一个请求打上游，其余等它写回缓存。
-    // 上游在高峰期会卡到 10 s 以上，并发同一物品的请求没必要各自开一次。
-    let request_lock = {
-        let mut inflight = app.inflight.lock().unwrap();
-        inflight
-            .entry(key.clone())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
-    };
-    let _guard = request_lock.lock().await;
+    // RAII 守卫先声明，tokio MutexGuard 后声明：drop 时先释放互斥锁再清理 inflight 表项。
+    let inflight_guard = InflightGuard::enter(&app.inflight, key.clone());
+    let _lock_guard = inflight_guard.lock().await;
 
     // 等到锁的请求先看缓存：leader 可能已经写好了
-    if let Some(entry) = app.cache.read().unwrap().get(&key) {
+    if let Some(entry) = app.cache.lock().unwrap().get(&key, Instant::now()) {
         let age = entry.stored.elapsed();
         app.stats.shared.fetch_add(1, Ordering::Relaxed);
-        let response = build_response(entry, HIT, Some(age), origin.as_deref());
-        eprintln!("{} {} cache=shared {:?} {}B", method, key, started.elapsed(), entry.body.len());
+        let (response, wire_len, wire_mode) = build_response(
+            &entry,
+            HIT,
+            Some(age),
+            origin.as_deref(),
+            client_accepts_gzip,
+            &app.stats,
+        );
+        eprintln!(
+            "{} {} cache=shared enc={} {:?} {}B (stored {}B)",
+            method,
+            key,
+            wire_mode,
+            started.elapsed(),
+            wire_len,
+            entry.body.len()
+        );
         return response;
     }
 
     // 出站限速：命中不经过这里，只有真正要打上游的请求才排队
-    let mut gate = app.limiter.acquire(Duration::from_secs(3)).await;
+    let mut gate = app.limiter.acquire(app.config.upstream_queue_wait).await;
     // 冷却很短时宁可等过去，也不要把用户打成 503
     if let Gate::Cooling(wait) = gate {
         if wait <= Duration::from_secs(2) {
@@ -530,29 +529,64 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response {
     };
     if let Some(error) = gate_error {
         app.stats.cooldown.fetch_add(1, Ordering::Relaxed);
-        app.inflight.lock().unwrap().remove(&key);
-        return stale_or_error(&app, &key, &error, started, &method, StatusCode::SERVICE_UNAVAILABLE, origin.as_deref());
+        return stale_or_error(
+            &app,
+            &key,
+            &error,
+            started,
+            &method,
+            StatusCode::SERVICE_UNAVAILABLE,
+            origin.as_deref(),
+            client_accepts_gzip,
+        );
     }
 
     let mut attempt = fetch(&app, &key).await;
     // 偶发 429 先按 Retry-After 等一次再重试；真正的持续限流交给下面的冷却
     if let Err(error) = &attempt {
         if error.status == Some(429) {
-            let wait = error.retry_after.unwrap_or(Duration::from_millis(500)).min(Duration::from_secs(2));
+            let wait = error
+                .retry_after
+                .unwrap_or(Duration::from_millis(500))
+                .min(Duration::from_secs(2));
             tokio::time::sleep(wait).await;
             attempt = fetch(&app, &key).await;
         }
     }
 
     match attempt {
-        Ok(entry) => {
+        Ok(FetchSuccess { entry, cacheable }) => {
             app.limiter.reward();
             app.stats.misses.fetch_add(1, Ordering::Relaxed);
-            let response = build_response(&entry, MISS, None, origin.as_deref());
-            let (ttl, size) = (entry.ttl, entry.body.len());
-            eprintln!("{} {} cache=miss {:?} {}B ttl={}s", method, key, started.elapsed(), size, ttl.as_secs());
-            app.cache.write().unwrap().insert(key.clone(), entry);
-            app.inflight.lock().unwrap().remove(&key);
+            let (response, wire_len, wire_mode) = build_response(
+                &entry,
+                MISS,
+                None,
+                origin.as_deref(),
+                client_accepts_gzip,
+                &app.stats,
+            );
+            let (ttl, stored_size, stored_enc) = (entry.ttl, entry.body.len(), entry.encoding.as_str());
+            let cache_note = if !cacheable {
+                "no-store"
+            } else {
+                match app.cache.lock().unwrap().insert(key.clone(), entry, Instant::now()) {
+                    InsertOutcome::Stored => "stored",
+                    InsertOutcome::SkippedOversized => "oversized-skip",
+                }
+            };
+            eprintln!(
+                "{} {} cache=miss({}) enc={}(stored:{}) {:?} {}B (stored {}B) ttl={}s",
+                method,
+                key,
+                cache_note,
+                wire_mode,
+                stored_enc,
+                started.elapsed(),
+                wire_len,
+                stored_size,
+                ttl.as_secs()
+            );
             response
         }
         Err(error) => {
@@ -560,18 +594,31 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response {
                 app.stats.too_many_requests.fetch_add(1, Ordering::Relaxed);
                 app.limiter.penalize(error.retry_after);
             }
-            app.inflight.lock().unwrap().remove(&key);
             // 上游失败时回退到过期副本：宁可给旧行情，也不要整页 502
-            let status = if error.status == Some(429) { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::BAD_GATEWAY };
-            stale_or_error(&app, &key, &error, started, &method, status, origin.as_deref())
+            let status = if error.status == Some(429) {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            stale_or_error(
+                &app,
+                &key,
+                &error,
+                started,
+                &method,
+                status,
+                origin.as_deref(),
+                client_accepts_gzip,
+            )
         }
     }
 }
 
 fn stats_response(app: &App) -> Response {
-    let cache = app.cache.read().unwrap();
+    let snap = app.cache.lock().unwrap().snapshot();
+    let inflight_entries = app.inflight.lock().unwrap().len();
     let body = format!(
-        "{{\"hits\":{},\"shared\":{},\"misses\":{},\"stale\":{},\"cooldown\":{},\"errors\":{},\"upstream_429\":{},\"cache_entries\":{},\"cache_bytes\":{}}}",
+        "{{\"hits\":{},\"shared\":{},\"misses\":{},\"stale\":{},\"cooldown\":{},\"errors\":{},\"upstream_429\":{},\"cache_entries\":{},\"cache_bytes\":{},\"cache_body_bytes\":{},\"cache_max_bytes\":{},\"cache_compressed_entries\":{},\"cache_evictions\":{},\"cache_expired_purged\":{},\"cache_oversized_skips\":{},\"upstream_gzip_passthrough\":{},\"upstream_recompressed\":{},\"downstream_decompressions\":{},\"inflight_entries\":{}}}",
         app.stats.hits.load(Ordering::Relaxed),
         app.stats.shared.load(Ordering::Relaxed),
         app.stats.misses.load(Ordering::Relaxed),
@@ -579,10 +626,55 @@ fn stats_response(app: &App) -> Response {
         app.stats.cooldown.load(Ordering::Relaxed),
         app.stats.errors.load(Ordering::Relaxed),
         app.stats.too_many_requests.load(Ordering::Relaxed),
-        cache.map.len(),
-        cache.bytes
+        snap.entries,
+        snap.accounted_bytes,
+        snap.body_bytes,
+        snap.max_bytes,
+        snap.compressed_entries,
+        snap.evictions,
+        snap.expired_purged,
+        snap.oversized_skips,
+        app.stats.upstream_gzip_passthrough.load(Ordering::Relaxed),
+        app.stats.upstream_recompressed.load(Ordering::Relaxed),
+        app.stats.downstream_decompressions.load(Ordering::Relaxed),
+        inflight_entries,
     );
     ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+}
+
+pub fn build_router(app: Arc<App>) -> Router {
+    Router::new().fallback(handle).with_state(app)
+}
+
+fn spawn_sweeper(app: Arc<App>, mut shutdown_rx: watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
+    let interval = app.config.sweep_interval;
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // 跳过启动时的立即 tick
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {
+                    let purged = app.cache.lock().unwrap().purge_expired(Instant::now());
+                    app.ip_limiter.purge_stale();
+                    let mut inflight = app.inflight.lock().unwrap();
+                    if inflight.is_empty() && inflight.capacity() > 256 {
+                        inflight.shrink_to_fit();
+                    }
+                    drop(inflight);
+                    if purged > 0 {
+                        eprintln!("cache sweep purged {purged} expired entries");
+                    }
+                }
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    })
 }
 
 async fn shutdown_signal() {
@@ -591,7 +683,9 @@ async fn shutdown_signal() {
     };
     #[cfg(unix)]
     let terminate = async {
-        if let Ok(mut signal) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        if let Ok(mut signal) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
             signal.recv().await;
         }
     };
@@ -604,46 +698,37 @@ async fn shutdown_signal() {
 }
 
 async fn serve() -> Result<(), Box<dyn std::error::Error>> {
-    let listen = std::env::var("LISTEN").unwrap_or_else(|_| "127.0.0.1:18090".to_owned());
-    let upstream = std::env::var("UPSTREAM").unwrap_or_else(|_| "https://universalis.app".to_owned());
-    let max_bytes = env_usize("CACHE_MAX_MB", 64) * 1024 * 1024;
-    let max_entries = env_usize("CACHE_MAX_ENTRIES", 20_000);
+    let config = Config::from_env();
+    let listen = config.listen.clone();
+    let app = App::new(config)?;
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let sweeper = spawn_sweeper(app.clone(), shutdown_rx);
 
-    let client = reqwest::Client::builder()
-        // 上游文档要求每 IP 最多 8 条连接；h2 会在一条连接上复用，留 2 条足够
-        .pool_max_idle_per_host(2)
-        .tcp_keepalive(Duration::from_secs(30))
-        .connect_timeout(Duration::from_secs(5))
-        .user_agent("xiv-market-proxy/0.1 (+https://github.com/AzurIce/xiv-market)")
-        .build()?;
-
-    let rps = std::env::var("UPSTREAM_RPS").ok().and_then(|v| v.parse().ok()).unwrap_or(8.0);
-    let burst = std::env::var("UPSTREAM_BURST").ok().and_then(|v| v.parse().ok()).unwrap_or(8.0);
-    let ip_rps = std::env::var("IP_RPS").ok().and_then(|v| v.parse().ok()).unwrap_or(5.0);
-    let ip_burst = std::env::var("IP_BURST").ok().and_then(|v| v.parse().ok()).unwrap_or(20.0);
-
-    let app = Arc::new(App {
-        client,
-        upstream,
-        cache: std::sync::RwLock::new(Cache::new(max_bytes, max_entries)),
-        inflight: std::sync::Mutex::new(HashMap::new()),
-        limiter: Limiter::new(rps, burst),
-        ip_limiter: IpLimiter::new(ip_rps, ip_burst),
-        stats: Stats::default(),
-        market_ttl: env_secs("MARKET_TTL", 30),
-        marketable_ttl: env_secs("MARKETABLE_TTL", 3600),
-    });
-
-    let router = Router::new().fallback(handle).with_state(app.clone());
+    let router = build_router(app.clone());
     let listener = TcpListener::bind(&listen).await?;
     eprintln!(
-        "universalis-proxy listening on {listen} -> {} (cache {} MiB, market ttl {}s, marketable ttl {}s)",
-        app.upstream,
-        max_bytes / 1024 / 1024,
-        app.market_ttl.as_secs(),
-        app.marketable_ttl.as_secs()
+        "universalis-proxy listening on {listen} -> {} (cache {} MiB / {} entries / max entry {} KiB, ttl market={}s history={}s marketable={}s static={}s stale={}s, upstream timeout={}s rps={}/burst={})",
+        app.config.upstream,
+        app.config.cache_max_bytes / 1024 / 1024,
+        app.config.cache_max_entries,
+        app.config.cache_max_entry_bytes / 1024,
+        app.config.ttl.market.as_secs(),
+        app.config.ttl.history.as_secs(),
+        app.config.ttl.marketable.as_secs(),
+        app.config.ttl.static_data.as_secs(),
+        app.config.ttl.stale.as_secs(),
+        app.config.upstream_timeout.as_secs(),
+        app.config.upstream_rps,
+        app.config.upstream_burst,
     );
-    axum::serve(listener, router).with_graceful_shutdown(shutdown_signal()).await?;
+
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            let _ = shutdown_tx.send(true);
+        })
+        .await?;
+    let _ = sweeper.await;
     Ok(())
 }
 
@@ -655,7 +740,12 @@ fn percentile(sorted: &[Duration], ratio: f64) -> Duration {
     sorted[index]
 }
 
-async fn bench(url: &str, total: usize, concurrency: usize, bust: bool) -> Result<(), Box<dyn std::error::Error>> {
+async fn bench(
+    url: &str,
+    total: usize,
+    concurrency: usize,
+    bust: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let client = reqwest::Client::builder()
         .pool_max_idle_per_host(concurrency.max(4))
         .tcp_keepalive(Duration::from_secs(30))
@@ -681,12 +771,10 @@ async fn bench(url: &str, total: usize, concurrency: usize, bust: bool) -> Resul
                 };
                 let request_started = Instant::now();
                 match client.get(&request_url).send().await {
-                    Ok(response) if response.status().is_success() => {
-                        match response.bytes().await {
-                            Ok(body) => bytes += body.len(),
-                            Err(_) => errors += 1,
-                        }
-                    }
+                    Ok(response) if response.status().is_success() => match response.bytes().await {
+                        Ok(body) => bytes += body.len(),
+                        Err(_) => errors += 1,
+                    },
                     Ok(_) => errors += 1,
                     Err(_) => errors += 1,
                 }
@@ -708,7 +796,8 @@ async fn bench(url: &str, total: usize, concurrency: usize, bust: bool) -> Resul
     }
     let elapsed = started.elapsed();
     latencies.sort();
-    let mean = latencies.iter().map(|d| d.as_secs_f64()).sum::<f64>() / latencies.len().max(1) as f64;
+    let mean = latencies.iter().map(|d| d.as_secs_f64()).sum::<f64>()
+        / latencies.len().max(1) as f64;
     println!(
         "n={} concurrency={} ok={} err={} {} bytes in {:.2}s = {:.0} req/s\n  mean {:.1}ms  p50 {:.1}ms  p90 {:.1}ms  p99 {:.1}ms  max {:.1}ms",
         latencies.len(),

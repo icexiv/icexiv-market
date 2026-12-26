@@ -6,17 +6,28 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# 二进制由 deploy.sh 安装；环境变量可用 /etc/universalis-proxy.env 覆盖
+# 二进制由 deploy 流程安装；可选环境变量覆盖文件 /etc/universalis-proxy.env
 ExecStart=/usr/local/bin/universalis-proxy
 EnvironmentFile=-/etc/universalis-proxy.env
 Environment=LISTEN=127.0.0.1:18090
 Environment=UPSTREAM=https://universalis.app
 Environment=CACHE_MAX_MB=64
 Environment=CACHE_MAX_ENTRIES=20000
-Environment=MARKET_TTL=30
+Environment=CACHE_MAX_ENTRY_KB=512
+Environment=MARKET_TTL=60
+Environment=HISTORY_TTL=300
 Environment=MARKETABLE_TTL=3600
+Environment=STATIC_TTL=86400
+Environment=STALE_TTL=600
+Environment=UPSTREAM_TIMEOUT=20
+Environment=UPSTREAM_CONNECT_TIMEOUT=5
+Environment=UPSTREAM_QUEUE_WAIT=4
 Environment=UPSTREAM_RPS=8
 Environment=UPSTREAM_BURST=8
+Environment=IP_RPS=5
+Environment=IP_BURST=20
+# 限制 glibc 多线程 malloc arena 数量，降低高并发短生命周期缓冲导致的 RSS 碎片
+Environment=MALLOC_ARENA_MAX=2
 
 # 只做转发与内存缓存，不需要写盘、不需要额外权限
 DynamicUser=yes
@@ -30,6 +41,7 @@ ProtectControlGroups=yes
 RestrictAddressFamilies=AF_INET AF_INET6
 RestrictNamespaces=yes
 LockPersonality=yes
+MemoryHigh=160M
 MemoryMax=192M
 TasksMax=256
 

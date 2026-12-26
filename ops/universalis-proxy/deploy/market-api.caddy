@@ -20,6 +20,11 @@
 	handle_path /api/universalis/* {
 		@allowed path /api/v2/*
 		handle @allowed {
+			# universalis-proxy 缓存 gzip 字节并按客户端 Accept-Encoding 透传
+			# Content-Encoding: gzip + Vary: Origin, Accept-Encoding：
+			# - 支持 gzip 的客户端：proxy 直接返回 Content-Encoding: gzip 与精确 Content-Length，
+			#   Caddy 的 encode 见到已有 Content-Encoding 会跳过重压缩（无双重压缩、无长度冲突）；
+			# - 仅支持 zstd 或不支持压缩的客户端：proxy 按需解压返回明文，由 Caddy encode 兜底压缩或透传。
 			encode zstd gzip
 			reverse_proxy 127.0.0.1:18090 {
 				header_up Host {upstream_hostport}
@@ -27,6 +32,7 @@
 				transport http {
 					versions 1.1
 					keepalive 30s
+					response_header_timeout 30s
 				}
 			}
 		}
