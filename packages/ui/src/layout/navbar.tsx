@@ -16,6 +16,7 @@ import {
 } from '@xiv-market/shared'
 import { BuildCommitLink } from './build-badge'
 import { GlobalItemSearch, isMacPlatform, preloadMarketableIndex } from './global-search'
+import { isNavbarSubbarMerged } from './sticky-subbar'
 
 const RegionSelect = lazy(() => import('./region-select'))
 
@@ -135,7 +136,15 @@ export function Navbar(props: {
 
   return (
     <>
-      <header class="sticky top-0 z-50 h-14 w-full border-b border-border bg-background/95 backdrop-blur-md supports-[backdrop-filter]:bg-background/90">
+      <header
+        data-subbar-merged={isNavbarSubbarMerged() ? 'true' : 'false'}
+        class={cn(
+          'sticky top-0 z-50 h-14 w-full border-b',
+          isNavbarSubbarMerged()
+            ? 'border-b-transparent bg-transparent'
+            : 'border-b-border bg-background/95 backdrop-blur-md supports-[backdrop-filter]:bg-background/90',
+        )}
+      >
         <div class="mx-auto flex h-full max-w-7xl items-center gap-2 px-3 sm:gap-3 sm:px-6 lg:px-8">
           {/* 左侧统一菜单 / 跨站切换器：
               - 窄屏 (< md)：收拢站内导航（概览/物品/魔晶石）+ IceXIV 跨站切换 + 设置

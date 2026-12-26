@@ -13,6 +13,7 @@ import { CopyButton } from '../copy-button'
 import { RefreshButton } from '../refresh-button'
 import { WorldBadge } from '../world-badge'
 import { Tooltip, TooltipPortal, TooltipTrigger, TooltipContent } from '../tooltip'
+import { useNavbarSubbarMerge } from '../layout/sticky-subbar'
 import { computeStripDomain, PriceRangeStrip } from './price-range-strip'
 import { ListingTableSkeleton, ListingChartSkeleton, ChartErrorCard, ServerListingBarChart, ServerHistoryTrendChart, ServerHistoryScatterChart } from './charts'
 import { formatGil, formatDailySales, formatTime } from './format'
@@ -198,12 +199,15 @@ export function ItemReportView(props: ItemReportViewProps) {
   const [unscrolledHeight, setUnscrolledHeight] = createSignal(0)
   const [scrolledHeight, setScrolledHeight] = createSignal(0)
 
+  // 仅网页吸顶态联动隐藏 Navbar 底边框；Snapshot（sticky 未开启）始终为 false，不触碰全局状态。
+  useNavbarSubbarMerge(() => Boolean(props.sticky) && isScrolled())
+
   const stickySpacerHeight = () => {
     if (!props.sticky || !isScrolled()) return 0
     const expanded = unscrolledHeight()
     if (expanded <= 0) return 0
     const fallbackCompact =
-      typeof window !== 'undefined' && window.matchMedia('(min-width: 640px)').matches ? 57 : 53
+      typeof window !== 'undefined' && window.matchMedia('(min-width: 640px)').matches ? 49 : 45
     const compact = scrolledHeight() > 0 ? scrolledHeight() : fallbackCompact
     return Math.max(0, expanded - compact)
   }
@@ -442,20 +446,26 @@ export function ItemReportView(props: ItemReportViewProps) {
         data-scrolled={isScrolled() ? 'true' : 'false'}
         class={
           (props.sticky ? 'sticky top-14 z-40 border-b ' : '') +
-          'w-full transition-[background-color,border-color,backdrop-filter] duration-200 ' +
-          (isScrolled()
-            ? 'border-border bg-background/95 backdrop-blur-md supports-[backdrop-filter]:bg-background/90'
-            : 'border-transparent bg-transparent')
+          'w-full ' +
+          (isScrolled() ? 'border-border' : 'border-transparent')
         }
       >
+        {/* 吸顶融合时使用单层连续毛玻璃底板向上覆盖至视口顶部（-top-14），与透明底的 Navbar 共用同一模糊采样域，彻底消除 y=56px 接缝 */}
+        <Show when={props.sticky && isScrolled()}>
+          <div
+            aria-hidden="true"
+            data-merged-glass-backdrop
+            class="pointer-events-none absolute inset-x-0 -top-14 bottom-0 -z-10 bg-background/95 backdrop-blur-md supports-[backdrop-filter]:bg-background/90"
+          />
+        </Show>
         <div
           class={
             'mx-auto max-w-7xl px-3 sm:px-6 lg:px-8 ' +
             (hasItemActions()
               ? (isScrolled()
-                  ? 'flex h-13 items-center gap-x-2 py-1.5 sm:h-14 sm:gap-x-3 sm:py-2'
+                  ? 'flex h-11 items-center gap-x-2 py-1 sm:h-12 sm:gap-x-3 sm:py-1.5'
                   : 'flex flex-col gap-2 py-2 sm:py-3 md:h-20 md:flex-row md:items-center md:gap-x-3 md:py-4')
-              : ('flex items-center gap-x-2 sm:gap-x-3 ' + (isScrolled() ? 'h-14 py-2' : 'h-20 py-3 sm:py-4')))
+              : ('flex items-center gap-x-2 sm:gap-x-3 ' + (isScrolled() ? 'h-12 py-1.5' : 'h-20 py-3 sm:py-4')))
           }
         >
         <Show when={hasItemActions()} fallback={
