@@ -1,5 +1,6 @@
 import { createMemo, createSignal, onMount, onCleanup, Show } from 'solid-js'
 import {
+  computeCraftingRootComparison,
   computeItemStats,
   createWorldDirectory,
   evaluateReportCrafting,
@@ -30,55 +31,28 @@ function formatCompactCost(value: number): string {
   return formatGil(value)
 }
 
-function computeRootComparison(res: CraftingTreeResult) {
-  if (!res.ready || !res.root.selectedRecipe) return null
-  const buyUnit = res.root.buyUnitPrice
-  const craftBatch = res.batchTotalCost
-  const missing = res.batchMissingCount
-  if (buyUnit === null || buyUnit <= 0) {
-    return { kind: 'no-buy' as const, craftBatch, missing }
-  }
-  const buyTotal = buyUnit * res.targetCount
-  if (missing > 0) {
-    return { kind: 'incomplete' as const, craftBatch, buyTotal, missing }
-  }
-  const diff = buyTotal - craftBatch
-  const pct = (diff / buyTotal) * 100
-  return {
-    kind: diff > 0 ? ('craft-cheaper' as const) : diff < 0 ? ('buy-cheaper' as const) : ('equal' as const),
-    craftBatch,
-    buyTotal,
-    diff,
-    pct,
-    missing: 0,
-  }
-}
-
 function buildOverviewCraftPill(res: CraftingTreeResult | null) {
   if (!res || !res.ready || !res.root.selectedRecipe || res.batchTotalCost <= 0) return null
   const jobIconId = getCraftJobIconId(res.root.selectedRecipe.recipe.job)
-  const costText = `约 ${formatCompactCost(res.batchTotalCost)}${res.batchMissingCount > 0 ? '+' : ''}`
-  const buyUnit = res.root.buyUnitPrice
-  if (res.batchMissingCount === 0 && buyUnit !== null && buyUnit > 0) {
-    const buyTotal = buyUnit * res.targetCount
-    const diff = buyTotal - res.batchTotalCost
-    const pct = (diff / buyTotal) * 100
-    if (diff > 0 && pct >= 1) {
-      const pctLabel = pct >= 10 ? `${Math.round(pct)}%` : `${pct.toFixed(1)}%`
-      return {
-        jobIconId,
-        label: `最优自搓${costText}`,
-        detail: `省 ${pctLabel}`,
-        isCheaper: true,
-      }
+  const isMulti = res.rootProduced > 1
+  const displayCost = isMulti ? res.batchPerUnitCost : res.batchTotalCost
+  const costText = `约 ${formatCompactCost(displayCost)}${res.batchMissingCount > 0 ? '+' : ''}${isMulti ? '/件' : ''}`
+  const cmp = computeCraftingRootComparison(res)
+  if (cmp && cmp.kind === 'craft-cheaper' && cmp.pct >= 1) {
+    const pctLabel = cmp.pct >= 10 ? `${Math.round(cmp.pct)}%` : `${cmp.pct.toFixed(1)}%`
+    return {
+      jobIconId,
+      label: `最优自搓${costText}`,
+      detail: `省 ${pctLabel}`,
+      isCheaper: true,
     }
-    if (diff < 0) {
-      return {
-        jobIconId,
-        label: `自搓${costText}`,
-        detail: '建议直购',
-        isCheaper: false,
-      }
+  }
+  if (cmp && cmp.kind === 'buy-cheaper') {
+    return {
+      jobIconId,
+      label: `自搓${costText}`,
+      detail: '建议直购',
+      isCheaper: false,
     }
   }
   return {
@@ -103,7 +77,9 @@ function CraftingReportSnapshotBody(props: {
   const effectiveQuality = (): MarketQuality => (props.report.item.canBeHq ? props.quality : 'nq')
   const crafting = () => props.report.crafting!
   const recipe = () => props.result.root.selectedRecipe!.recipe
-  const comparison = createMemo(() => computeRootComparison(props.result))
+  const comparison = createMemo(() => computeCraftingRootComparison(props.result))
+  const isMulti = () => props.result.rootProduced > 1
+  const displayCost = () => (isMulti() ? props.result.batchPerUnitCost : props.result.batchTotalCost)
   const qSuffix = () => (props.result.root.canBeHq ? ` ${props.result.root.quality.toUpperCase()} ` : '')
 
   const resolveItemName = (id: number) => {
@@ -198,10 +174,21 @@ function CraftingReportSnapshotBody(props: {
                     class="text-xl font-bold tracking-tight text-foreground"
                     data-crafting-batch-total
                   >
-                    {formatGil(props.result.batchTotalCost)}
+                    {formatGil(displayCost())}
                     <Show when={props.result.batchMissingCount > 0}>+</Show>
                   </span>
-                  <span class="text-xs text-muted-foreground">Gil</span>
+                  <span class="text-xs text-muted-foreground">
+                    {isMulti() ? 'Gil/件' : 'Gil'}
+                  </span>
+                  <Show when={isMulti()}>
+                    <span
+                      data-crafting-batch-subtotal
+                      class="text-xs font-normal text-muted-foreground"
+                    >
+                      · 整批 {formatGil(props.result.batchTotalCost)}
+                      <Show when={props.result.batchMissingCount > 0}>+</Show>
+                    </span>
+                  </Show>
                 </div>
 
                 <Show when={comparison()}>
@@ -209,23 +196,42 @@ function CraftingReportSnapshotBody(props: {
                     <>
                       <Show when={cmp().kind === 'craft-cheaper'}>
                         {(() => {
-                          const c = () => cmp() as { diff: number; pct: number }
+                          const c = () => cmp() as { diffPerUnit: number; diffBatch: number; pct: number }
+                          const diffVal = () => (isMulti() ? c().diffPerUnit : c().diffBatch)
+                          const unitSuffix = () => (isMulti() ? '/件' : '')
                           return (
                             <span class="inline-flex h-5 items-center whitespace-nowrap rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-medium text-emerald-700">
-                              较直购{qSuffix()}省 {formatGil(c().diff)} ({c().pct.toFixed(1)}%)
+                              <Show
+                                when={!isMulti() || Math.round(diffVal()) >= 1}
+                                fallback={`较直购${qSuffix()}整批省 ${formatGil(c().diffBatch)} (${c().pct.toFixed(1)}%)`}
+                              >
+                                较直购{qSuffix()}省 {formatGil(diffVal())}{unitSuffix()} ({c().pct.toFixed(1)}%)
+                              </Show>
                             </span>
                           )
                         })()}
                       </Show>
                       <Show when={cmp().kind === 'buy-cheaper'}>
                         {(() => {
-                          const c = () => cmp() as { diff: number }
+                          const c = () => cmp() as { diffPerUnit: number; diffBatch: number }
+                          const diffVal = () => (isMulti() ? -c().diffPerUnit : -c().diffBatch)
+                          const unitSuffix = () => (isMulti() ? '/件' : '')
                           return (
                             <span class="inline-flex h-5 items-center whitespace-nowrap rounded-md border border-border bg-background px-2 text-[11px] text-muted-foreground">
-                              较直购{qSuffix()}贵 {formatGil(-c().diff)} · 建议直购
+                              <Show
+                                when={!isMulti() || Math.round(diffVal()) >= 1}
+                                fallback={`较直购${qSuffix()}整批贵 ${formatGil(-c().diffBatch)} · 建议直购`}
+                              >
+                                较直购{qSuffix()}贵 {formatGil(diffVal())}{unitSuffix()} · 建议直购
+                              </Show>
                             </span>
                           )
                         })()}
+                      </Show>
+                      <Show when={cmp().kind === 'equal'}>
+                        <span class="inline-flex h-5 items-center whitespace-nowrap rounded-md border border-border bg-background px-2 text-[11px] text-muted-foreground">
+                          与直购{qSuffix()}持平
+                        </span>
                       </Show>
                       <Show when={cmp().kind === 'incomplete'}>
                         <span class="inline-flex h-5 items-center whitespace-nowrap rounded-md border border-amber-200/90 bg-amber-50/85 px-2 text-[11px] font-medium text-amber-800">

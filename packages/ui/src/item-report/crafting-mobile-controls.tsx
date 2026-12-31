@@ -8,6 +8,7 @@ import {
   getIconUrl,
   getItemIconUrl,
   getItemName,
+  type CraftingRootComparison,
   type EvaluatedCraftingNode,
 } from '@xiv-market/shared'
 import { formatGil } from '../format'
@@ -15,13 +16,7 @@ import { ItemIcon } from '../item-icon'
 import { Skeleton } from '../skeleton'
 import { RecipeOptionList } from './crafting-recipe-picker'
 
-export type MobileCraftComparison =
-  | { kind: 'craft-cheaper'; diff: number; pct: number }
-  | { kind: 'buy-cheaper'; diff: number }
-  | { kind: 'incomplete'; missing: number }
-  | { kind: 'no-buy' }
-  | { kind: 'equal' }
-  | null
+export type MobileCraftComparison = CraftingRootComparison | null
 
 /**
  * 移动端顶部单颗职业胶囊：
@@ -225,6 +220,8 @@ export function MobileOverflowMenu(props: {
  */
 export function MobileCraftBottomBar(props: {
   ready: boolean
+  rootProduced: number
+  batchPerUnitCost: number
   batchTotalCost: number
   batchMissingCount: number
   shoppingCount: number
@@ -234,6 +231,9 @@ export function MobileCraftBottomBar(props: {
   qualitySuffix: string
   isScopeFiltered: boolean
 }) {
+  const isMulti = () => props.rootProduced > 1
+  const displayCost = () => (isMulti() ? props.batchPerUnitCost : props.batchTotalCost)
+
   return (
     <div
       data-mobile-craft-bar
@@ -254,9 +254,20 @@ export function MobileCraftBottomBar(props: {
               data-mobile-bottom-total
               class="truncate text-sm leading-tight font-semibold text-foreground"
             >
-              {formatGil(props.batchTotalCost)}
+              {formatGil(displayCost())}
               <Show when={props.batchMissingCount > 0}>+</Show>
-              <span class="ml-0.5 text-xs font-normal text-muted-foreground">Gil</span>
+              <span class="ml-0.5 text-xs font-normal text-muted-foreground">
+                {isMulti() ? 'Gil/件' : 'Gil'}
+              </span>
+              <Show when={isMulti()}>
+                <span
+                  data-mobile-bottom-batch
+                  class="ml-1 text-[11px] font-normal text-muted-foreground"
+                >
+                  · 批 {formatGil(props.batchTotalCost)}
+                  <Show when={props.batchMissingCount > 0}>+</Show>
+                </span>
+              </Show>
             </div>
             <div
               data-mobile-bottom-diff
@@ -266,14 +277,38 @@ export function MobileCraftBottomBar(props: {
                 {(cmp) => (
                   <>
                     <Show when={cmp().kind === 'craft-cheaper'}>
-                      <span class="font-medium text-emerald-700">
-                        较直购{props.qualitySuffix}省 {formatGil((cmp() as { diff: number }).diff)} ({(cmp() as { pct: number }).pct.toFixed(1)}%)
-                      </span>
+                      {(() => {
+                        const c = () => cmp() as { diffPerUnit: number; diffBatch: number; pct: number }
+                        const diffVal = () => (isMulti() ? c().diffPerUnit : c().diffBatch)
+                        const unitSuffix = () => (isMulti() ? '/件' : '')
+                        return (
+                          <span class="font-medium text-emerald-700">
+                            <Show
+                              when={!isMulti() || Math.round(diffVal()) >= 1}
+                              fallback={`较直购${props.qualitySuffix}整批省 ${formatGil(c().diffBatch)} (${c().pct.toFixed(1)}%)`}
+                            >
+                              较直购{props.qualitySuffix}省 {formatGil(diffVal())}{unitSuffix()} ({c().pct.toFixed(1)}%)
+                            </Show>
+                          </span>
+                        )
+                      })()}
                     </Show>
                     <Show when={cmp().kind === 'buy-cheaper'}>
-                      <span class="text-muted-foreground">
-                        较直购{props.qualitySuffix}贵 {formatGil(-(cmp() as { diff: number }).diff)} · 建议直购
-                      </span>
+                      {(() => {
+                        const c = () => cmp() as { diffPerUnit: number; diffBatch: number }
+                        const diffVal = () => (isMulti() ? -c().diffPerUnit : -c().diffBatch)
+                        const unitSuffix = () => (isMulti() ? '/件' : '')
+                        return (
+                          <span class="text-muted-foreground">
+                            <Show
+                              when={!isMulti() || Math.round(diffVal()) >= 1}
+                              fallback={`较直购${props.qualitySuffix}整批贵 ${formatGil(-c().diffBatch)} · 建议直购`}
+                            >
+                              较直购{props.qualitySuffix}贵 {formatGil(diffVal())}{unitSuffix()} · 建议直购
+                            </Show>
+                          </span>
+                        )
+                      })()}
                     </Show>
                     <Show when={cmp().kind === 'incomplete'}>
                       <span class="font-medium text-amber-800">

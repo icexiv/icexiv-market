@@ -7,6 +7,7 @@ import {
   classifyNodeRecipes,
   collectCraftingPrefetchIds,
   computeCraftingNodeTotalSavings,
+  computeCraftingRootComparison,
   CRAFTING_TREE_MAX_DEPTH,
   CRAFTING_TREE_MAX_NODES,
   DEFAULT_SHOPPING_GROUP_BY_WORLD,
@@ -924,5 +925,170 @@ describe('crafting-tree engine', () => {
     expect(byCategory[0]!.subtotal).toBe(1100)
     expect(byCategory[1]!.subtotal).toBe(30)
     expect(byCategory[2]!.subtotal).toBe(100)
+  })
+
+  test('evaluates multi-yield root recipes (e.g. Giant Artisan Potion yield=3) on per-unit and batch basis without false root surplus', () => {
+    // 复现巨匠药水 (#27958, yield=3)：1 批材料合计 866 Gil，HQ 直购单价 505 Gil
+    const provider = makeProvider({
+      27958: [
+        {
+          id: 3874,
+          job: 6,
+          level: 77,
+          yield: 3,
+          ingredients: [
+            [27782, 1], // 100
+            [27800, 2], // 2 * 133 = 266
+            [27783, 2], // 2 * 150 = 300
+            [19853, 2], // 2 * 100 = 200 -> 1批合计 866
+            [13, 7],    // 水晶默认不计入
+            [12, 7],
+          ],
+        },
+      ],
+    })
+    const prices = new Map([
+      makePrice(27958, 420, { hqPrice: 505 }),
+      makePrice(27782, 100),
+      makePrice(27800, 133),
+      makePrice(27783, 150),
+      makePrice(19853, 100),
+      makePrice(13, 20),
+      makePrice(12, 20),
+    ])
+
+    // 未显式传 targetCount 时默认按最小 1 批（targetCount = rootYield = 3）评估
+    const res = evaluateCraftingTree(27958, prices, { rootQuality: 'hq' }, provider)
+    expect(res.rootYield).toBe(3)
+    expect(res.targetCount).toBe(3)
+    expect(res.rootCrafts).toBe(1)
+    expect(res.rootProduced).toBe(3)
+    expect(res.batchTotalCost).toBe(866)
+    expect(res.batchPerUnitCost).toBeCloseTo(866 / 3, 6)
+    expect(res.theoreticalUnitCost).toBeCloseTo(866 / 3, 6)
+    expect(res.surplusItems).toHaveLength(0)
+
+    const cmp = computeCraftingRootComparison(res)
+    expect(cmp).not.toBeNull()
+    expect(cmp!.kind).toBe('craft-cheaper')
+    if (cmp && cmp.kind === 'craft-cheaper') {
+      expect(cmp.produced).toBe(3)
+      expect(cmp.craftBatch).toBe(866)
+      expect(cmp.craftPerUnit).toBeCloseTo(866 / 3, 6)
+      expect(cmp.buyPerUnit).toBe(505)
+      expect(cmp.buyBatch).toBe(1515)
+      expect(cmp.diffPerUnit).toBeCloseTo(505 - 866 / 3, 6)
+      expect(cmp.diffBatch).toBe(649)
+      expect(cmp.pct).toBeCloseTo((649 / 1515) * 100, 6)
+    }
+
+    // 即便调用方显式传 targetCount: 1，batchPerUnitCost 与比价仍按 rootProduced=3 对齐，不拿整批 866 比单瓶 505
+    const explicitOne = evaluateCraftingTree(27958, prices, { targetCount: 1, rootQuality: 'hq' }, provider)
+    expect(explicitOne.rootCrafts).toBe(1)
+    expect(explicitOne.rootProduced).toBe(3)
+    expect(explicitOne.batchPerUnitCost).toBeCloseTo(866 / 3, 6)
+    expect(computeCraftingRootComparison(explicitOne)?.kind).toBe('craft-cheaper')
+
+    // 复制清单文本在 producedCount > 1 时标明产出件数与折合单件价
+    const listText = formatShoppingListText(res.shoppingList, {
+      title: '巨匠药水 ×3（1 批）采购清单',
+      getItemName: (id) => `材料${id}`,
+      producedCount: res.rootProduced,
+      craftBatches: res.rootCrafts,
+    })
+    expect(listText).toContain('巨匠药水 ×3（1 批）采购清单')
+    expect(listText).toContain('总计：约 866 Gil（1 批产 3 件，折合单件约 289 Gil）')
+  })
+
+  test('returns buy-cheaper for multi-yield recipe when per-unit craft cost genuinely exceeds direct buy', () => {
+    const provider = makeProvider({
+      27958: [{ id: 3874, job: 6, level: 77, yield: 3, ingredients: [[27782, 6]] }],
+    })
+    // 1 批材料 6 * 300 = 1800 -> 单件 600 > 直购 HQ 500
+    const prices = new Map([
+      makePrice(27958, 450, { hqPrice: 500 }),
+      makePrice(27782, 300),
+    ])
+
+    const res = evaluateCraftingTree(27958, prices, { rootQuality: 'hq' }, provider)
+    expect(res.rootYield).toBe(3)
+    expect(res.rootProduced).toBe(3)
+    expect(res.batchTotalCost).toBe(1800)
+    expect(res.batchPerUnitCost).toBe(600)
+
+    const cmp = computeCraftingRootComparison(res)
+    expect(cmp).not.toBeNull()
+    expect(cmp!.kind).toBe('buy-cheaper')
+    if (cmp && cmp.kind === 'buy-cheaper') {
+      expect(cmp.diffPerUnit).toBe(-100)
+      expect(cmp.diffBatch).toBe(-300)
+      expect(cmp.pct).toBeCloseTo(-20, 6)
+    }
+  })
+
+  test('exposes intermediate yield > 1 surplus items and separates batchPerUnitCost from theoreticalUnitCost', () => {
+    // 成品 26445 (yield=1) 需 1× 中间半成品 27793 (yield=3) + 1× 基础料 9001 (100)
+    // 27793 直购 400；自搓 1 批 (产 3) 需 3× 原料 9002 (300) = 900 -> 理论摊薄 300/个 < 400 (DP 自动自搓)
+    // 实际整批采购 = 900 + 100 = 1000（产 3 余 2 个 27793），理论摊薄 = 300 + 100 = 400
+    const provider = makeProvider({
+      26445: [{ id: 1, job: 1, level: 80, yield: 1, ingredients: [[27793, 1], [9001, 1]] }],
+      27793: [{ id: 2, job: 6, level: 80, yield: 3, ingredients: [[9002, 3]] }],
+    })
+    const prices = new Map([
+      makePrice(26445, 2000),
+      makePrice(27793, 400),
+      makePrice(9001, 100),
+      makePrice(9002, 300),
+    ])
+
+    const res = evaluateCraftingTree(26445, prices, {}, provider)
+    expect(res.rootYield).toBe(1)
+    expect(res.rootCrafts).toBe(1)
+    expect(res.rootProduced).toBe(1)
+    expect(res.nodes.get(27793)!.decision).toBe('craft')
+    expect(res.surplusItems).toEqual([{ itemId: 27793, surplus: 2, produced: 3, needed: 1 }])
+    expect(res.batchTotalCost).toBe(1000)
+    expect(res.batchPerUnitCost).toBe(1000)
+    expect(res.theoreticalUnitCost).toBe(400)
+    expect(res.batchPerUnitCost).toBeGreaterThan(res.theoreticalUnitCost!)
+
+    const cmp = computeCraftingRootComparison(res)
+    expect(cmp?.kind).toBe('craft-cheaper')
+    if (cmp && cmp.kind === 'craft-cheaper') {
+      expect(cmp.diffBatch).toBe(1000)
+      expect(cmp.diffPerUnit).toBe(1000)
+    }
+  })
+
+  test('shares a single computeCraftingRootComparison source of truth across web workbench, tab badge, mobile bar, and offline snapshots', () => {
+    const panelSrc = readFileSync(
+      new URL('../packages/ui/src/item-report/crafting-tree-panel.tsx', import.meta.url),
+      'utf-8',
+    )
+    const relationsSrc = readFileSync(
+      new URL('../packages/ui/src/item-report/item-relations.tsx', import.meta.url),
+      'utf-8',
+    )
+    const snapshotSrc = readFileSync(
+      new URL('../packages/ui/src/item-report/snapshot.tsx', import.meta.url),
+      'utf-8',
+    )
+    const reportSrc = readFileSync(
+      new URL('../packages/shared/src/item-report.ts', import.meta.url),
+      'utf-8',
+    )
+
+    // 三处展示层均调用共享纯函数，禁止再各写一套 buyUnit * res.targetCount - res.batchTotalCost
+    expect(panelSrc).toContain('computeCraftingRootComparison(props.result)')
+    expect(relationsSrc).toContain('computeCraftingRootComparison(res)')
+    expect(snapshotSrc).toContain('computeCraftingRootComparison(res)')
+    expect(snapshotSrc).toContain('computeCraftingRootComparison(props.result)')
+    expect(panelSrc).not.toContain('buyUnit * res.targetCount')
+    expect(relationsSrc).not.toContain('buyUnit * res.targetCount')
+    expect(snapshotSrc).not.toContain('buyUnit * res.targetCount')
+
+    // 网页控制器与离线快照均不再硬编码 targetCount: 1（由引擎按最小 1 批默认推断）
+    expect(relationsSrc).not.toContain('targetCount: 1')
+    expect(reportSrc).not.toContain('targetCount: 1')
   })
 })

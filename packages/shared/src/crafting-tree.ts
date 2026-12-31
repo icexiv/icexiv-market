@@ -240,6 +240,12 @@ export interface CraftingTreeResult {
   graph: CraftingGraph
   rootItemId: number
   targetCount: number
+  /** 根配方单次产出件数（无配方或直购时为 1） */
+  rootYield: number
+  /** 根配方实际制作批次数（自搓时 >= 1，直购/禁用时为 0） */
+  rootCrafts: number
+  /** 根配方实际产出总件数（自搓时为 rootCrafts * rootYield，直购/禁用时为 targetCount） */
+  rootProduced: number
   ready: boolean
   nodes: ReadonlyMap<number, EvaluatedCraftingNode>
   root: EvaluatedCraftingNode
@@ -253,13 +259,48 @@ export interface CraftingTreeResult {
   surplusItems: readonly CraftingSurplusItem[]
   /** 实际整批采购总价（所有需购材料的真实花费） */
   batchTotalCost: number
-  /** 实际整批采购均摊单价 */
+  /** 实际整批采购折合单件成本 = batchTotalCost / rootProduced */
   batchPerUnitCost: number
   /** 采购清单中缺货/无报价的条目数 */
   batchMissingCount: number
+  /** 按理论摊薄单价估算的单件成本（不含中间半成品余料沉没成本） */
+  theoreticalUnitCost: number | null
   /** 按理论摊薄单价估算的 targetCount 件总价 */
   theoreticalTotalCost: number | null
 }
+
+export type CraftingRootComparison =
+  | {
+      kind: 'no-buy'
+      craftBatch: number
+      craftPerUnit: number
+      produced: number
+      missing: number
+    }
+  | {
+      kind: 'incomplete'
+      craftBatch: number
+      craftPerUnit: number
+      buyPerUnit: number
+      buyBatch: number
+      produced: number
+      missing: number
+    }
+  | {
+      kind: 'craft-cheaper' | 'buy-cheaper' | 'equal'
+      craftBatch: number
+      craftPerUnit: number
+      buyPerUnit: number
+      buyBatch: number
+      produced: number
+      /** 单件差价 = buyPerUnit - craftPerUnit（> 0 表示自搓更省） */
+      diffPerUnit: number
+      /** 整批差价 = buyBatch - craftBatch（> 0 表示自搓更省） */
+      diffBatch: number
+      /** 省/贵百分比（单件口径与整批口径恒等） */
+      pct: number
+      missing: 0
+    }
 
 function positivePrice(value: number | null | undefined): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
@@ -709,7 +750,10 @@ export function evaluateCraftingTree(
   provider: CraftingDataProvider = defaultCraftingDataProvider,
   precomputedGraph?: CraftingGraph,
 ): CraftingTreeResult {
-  const targetCount = Math.max(1, Math.floor(Number.isFinite(options.targetCount) ? (options.targetCount as number) : 1))
+  const explicitTargetCount =
+    options.targetCount !== undefined && Number.isFinite(options.targetCount)
+      ? Math.max(1, Math.floor(options.targetCount))
+      : undefined
   const rootQuality = options.rootQuality ?? 'nq'
   const includeCrystals = options.includeCrystals === true
   const includeNpcShop = options.includeNpcShop !== false
@@ -991,6 +1035,15 @@ export function evaluateCraftingTree(
     !root.disabled &&
     root.mode !== 'buy'
 
+  const rootYield =
+    shouldCraftRoot && root.selectedRecipe
+      ? Math.max(1, root.selectedRecipe.recipe.yield)
+      : 1
+  // 未显式指定 targetCount 时默认按最小 1 批（targetCount = rootYield）评估，避免根成品自身被误报为余料
+  const targetCount = explicitTargetCount ?? rootYield
+  const rootCrafts = shouldCraftRoot ? Math.ceil(targetCount / rootYield) : 0
+  const rootProduced = shouldCraftRoot ? rootCrafts * rootYield : targetCount
+
   const isActiveCraftNode = (itemId: number): boolean => {
     const node = memo.get(itemId)
     if (!node || !node.selectedRecipe || node.disabled) return false
@@ -1183,17 +1236,27 @@ export function evaluateCraftingTree(
     return a.itemId - b.itemId
   })
 
-  const theoreticalTotalCost =
+  const theoreticalUnitCost =
     ready && root.craftUnitPrice !== null
-      ? root.craftUnitPrice * targetCount
+      ? root.craftUnitPrice
       : ready && root.buyUnitPrice !== null
-        ? root.buyUnitPrice * targetCount
+        ? root.buyUnitPrice
         : null
+
+  const theoreticalTotalCost =
+    theoreticalUnitCost !== null
+      ? theoreticalUnitCost * targetCount
+      : null
+
+  const batchPerUnitCost = rootProduced > 0 ? batchTotalCost / rootProduced : 0
 
   return {
     graph,
     rootItemId,
     targetCount,
+    rootYield,
+    rootCrafts,
+    rootProduced,
     ready,
     nodes: memo,
     root,
@@ -1202,9 +1265,61 @@ export function evaluateCraftingTree(
     craftingSteps,
     surplusItems,
     batchTotalCost,
-    batchPerUnitCost: batchTotalCost / targetCount,
+    batchPerUnitCost,
     batchMissingCount,
+    theoreticalUnitCost,
     theoreticalTotalCost,
+  }
+}
+
+/**
+ * 顶层自搓与直购比价纯函数（全应用唯一口径，供工作台顶栏、移动端吸底栏、Tab 徽标、离线截图共用）：
+ * - 按根实际产出件数 `rootProduced` 对齐直购总价与实购总价，确保单件口径与整批口径的省/贵百分比恒等；
+ * - 对 `yield > 1` 配方，主比较为单件实购成本 `batchPerUnitCost = batchTotalCost / rootProduced` vs 直购单价 `buyUnitPrice`。
+ */
+export function computeCraftingRootComparison(
+  res: Pick<
+    CraftingTreeResult,
+    'ready' | 'root' | 'rootProduced' | 'batchTotalCost' | 'batchPerUnitCost' | 'batchMissingCount'
+  >,
+): CraftingRootComparison | null {
+  if (!res.ready || !res.root.selectedRecipe) return null
+  const produced = Math.max(1, res.rootProduced)
+  const craftBatch = res.batchTotalCost
+  const craftPerUnit = res.batchPerUnitCost
+  const missing = res.batchMissingCount
+  const buyPerUnit = res.root.buyUnitPrice
+
+  if (buyPerUnit === null || buyPerUnit <= 0) {
+    return { kind: 'no-buy', craftBatch, craftPerUnit, produced, missing }
+  }
+
+  const buyBatch = buyPerUnit * produced
+  if (missing > 0) {
+    return { kind: 'incomplete', craftBatch, craftPerUnit, buyPerUnit, buyBatch, produced, missing }
+  }
+
+  const diffBatch = buyBatch - craftBatch
+  const diffPerUnit = buyPerUnit - craftPerUnit
+  const pct = (diffBatch / buyBatch) * 100
+  const kind: 'craft-cheaper' | 'buy-cheaper' | 'equal' =
+    diffBatch > 1e-6
+      ? 'craft-cheaper'
+      : diffBatch < -1e-6
+        ? 'buy-cheaper'
+        : 'equal'
+
+  return {
+    kind,
+    craftBatch,
+    craftPerUnit,
+    buyPerUnit,
+    buyBatch,
+    produced,
+    diffPerUnit,
+    diffBatch,
+    pct,
+    missing: 0,
   }
 }
 
@@ -1724,6 +1839,10 @@ export interface FormatShoppingListOptions {
   /** 按服务器分组输出，方便跨服扫货 */
   groupByWorld?: boolean
   title?: string
+  /** 根配方实际产出总件数（> 1 时在总计行注明产出件数与折合单件价） */
+  producedCount?: number
+  /** 根配方制作批次数（可选） */
+  craftBatches?: number
 }
 
 function formatPlainGil(v: number): string {
@@ -1816,7 +1935,19 @@ export function formatShoppingListText(
 
   const grandTotal = items.reduce((sum, i) => sum + (i.totalPrice ?? 0), 0)
   const missing = items.filter((i) => i.unitPrice === null).length
-  lines.push(`\n总计：约 ${formatPlainGil(grandTotal)}${missing > 0 ? '+' : ''} Gil${missing > 0 ? `（另有 ${missing} 项暂无报价）` : ''}`)
+  const produced =
+    options.producedCount && Number.isFinite(options.producedCount) && options.producedCount > 1
+      ? Math.floor(options.producedCount)
+      : 0
+  const batches =
+    options.craftBatches && Number.isFinite(options.craftBatches) && options.craftBatches >= 1
+      ? Math.floor(options.craftBatches)
+      : 0
+  const producedPart =
+    produced > 1
+      ? `（${batches > 0 ? `${batches} 批` : ''}产 ${produced} 件，折合单件约 ${formatPlainGil(grandTotal / produced)}${missing > 0 ? '+' : ''} Gil）`
+      : ''
+  lines.push(`\n总计：约 ${formatPlainGil(grandTotal)}${missing > 0 ? '+' : ''} Gil${producedPart}${missing > 0 ? `（另有 ${missing} 项暂无报价）` : ''}`)
 
   return lines.join('\n').trim()
 }

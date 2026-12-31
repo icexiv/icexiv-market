@@ -277,7 +277,6 @@ export function evaluateReportCrafting(
     report.itemId,
     crafting.snapshots,
     {
-      targetCount: 1,
       rootQuality: effectiveQuality,
       includeCrystals: crafting.includeCrystals,
       includeNpcShop: crafting.includeNpcShop,

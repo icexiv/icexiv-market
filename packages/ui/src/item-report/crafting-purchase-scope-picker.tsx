@@ -304,6 +304,10 @@ export interface PurchaseScopePickerProps {
   isMobile: boolean
   /** 仅打开或需要展示涉及服数时提供求解结果 */
   usedWorldCount: number
+  /** 根配方实际产出总件数（> 1 时在弹窗副标题注明按整批实购估算） */
+  rootProduced?: number
+  /** 根配方制作批次数 */
+  rootCrafts?: number
   computeAnalysis: () => CrossWorldPurchaseAnalysis
   onSelect: (next: CraftingPurchaseScope) => void
 }
@@ -327,6 +331,9 @@ export function PurchaseScopePicker(props: PurchaseScopePickerProps) {
   })
 
   const isFiltered = () => props.scope.kind !== 'all'
+  const isMultiYield = () => (props.rootProduced ?? 1) > 1
+  const batchSubtitleNote = () =>
+    isMultiYield() ? ` · 按 ${props.rootCrafts ?? 1} 批产×${props.rootProduced} 实购` : ''
 
   const triggerLabel = () => {
     const s = props.scope
@@ -415,10 +422,12 @@ export function PurchaseScopePicker(props: PurchaseScopePickerProps) {
                     采购范围与跨服方案
                   </Popover.Title>
                   <p class="text-[10px] text-muted-foreground">
-                    基于已加载的 {props.candidateWorldCount} 服挂单估算
+                    基于已加载的 {props.candidateWorldCount} 服挂单{batchSubtitleNote()}估算
                   </p>
                 </div>
-                <span class="shrink-0 text-[10px] text-muted-foreground">总价 / 差价</span>
+                <span class="shrink-0 text-[10px] text-muted-foreground">
+                  {isMultiYield() ? '整批总价 / 差价' : '总价 / 差价'}
+                </span>
               </div>
               <Show when={analysis()}>
                 {(a) => (
@@ -464,7 +473,7 @@ export function PurchaseScopePicker(props: PurchaseScopePickerProps) {
                     采购范围与跨服方案
                   </Dialog.Title>
                   <Dialog.Description class="text-[11px] text-muted-foreground">
-                    基于已加载的 {props.candidateWorldCount} 服挂单对比，零额外请求
+                    基于已加载的 {props.candidateWorldCount} 服挂单{batchSubtitleNote()}对比，零额外请求
                   </Dialog.Description>
                 </div>
                 <Dialog.CloseButton

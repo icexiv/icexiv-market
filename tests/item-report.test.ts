@@ -7,7 +7,7 @@ import {
   evaluateReportCrafting,
   type ItemReportData,
 } from '../packages/shared/src/item-report'
-import { collectCraftingItemIds } from '../packages/shared/src/crafting-tree'
+import { collectCraftingItemIds, computeCraftingRootComparison } from '../packages/shared/src/crafting-tree'
 import { CRAFTING_SNAPSHOT_FIELDS } from '../packages/shared/src/api'
 import { createWorldDirectory } from '../packages/shared/src/world-directory'
 import { makeReport, fixtureNow } from './fixtures/item-report'
@@ -219,4 +219,49 @@ test('collectCraftingItemIds collects full DAG item IDs and exports CRAFTING_SNA
   assert.deepEqual(ids, [100, 101, 102, 103])
   assert.ok(CRAFTING_SNAPSHOT_FIELDS.includes('listings.pricePerUnit'))
   assert.ok(CRAFTING_SNAPSHOT_FIELDS.includes('items.listings.worldID'))
+})
+
+test('evaluateReportCrafting defaults to 1 batch for multi-yield root items and computes per-unit savings accurately', () => {
+  const wire: ItemReportData = {
+    ...makeReport(),
+    itemId: 27958,
+    item: { name: '巨匠药水', icon: 20601, canBeHq: true },
+    market: { ...makeReport().market, itemID: 27958 },
+    history: { ...makeReport().history, itemID: 27958 },
+    crafting: {
+      items: {
+        27958: {
+          name: '巨匠药水',
+          icon: 20601,
+          canBeHq: true,
+          recipes: [[3874, 6, 77, 3, [[27782, 1], [27800, 2], [27783, 2], [19853, 2], [13, 7], [12, 7]]]],
+        },
+        27782: { name: '地下天然水', icon: 22601, canBeHq: true },
+        27800: { name: '水螅虫的伞盖', icon: 22602, canBeHq: true },
+        27783: { name: '青柠罗勒草', icon: 22603, canBeHq: true },
+        19853: { name: '葛根', icon: 22604, canBeHq: true },
+        13: { name: '水之水晶', icon: 20007, canBeHq: false },
+        12: { name: '雷之水晶', icon: 20006, canBeHq: false },
+      },
+      snapshots: [
+        { itemId: 27782, nq: { minListingPrice: 100, minListingWorldId: 1167 }, hq: {} },
+        { itemId: 27800, nq: { minListingPrice: 133, minListingWorldId: 1167 }, hq: {} },
+        { itemId: 27783, nq: { minListingPrice: 150, minListingWorldId: 1177 }, hq: {} },
+        { itemId: 19853, nq: { minListingPrice: 100, minListingWorldId: 1177 }, hq: {} },
+      ],
+    },
+  }
+  const normalized = normalizeItemReport(wire)
+  const result = evaluateReportCrafting(normalized, 'hq', { nq: 420, hq: 505 })
+  assert.ok(result)
+  assert.equal(result.rootYield, 3)
+  assert.equal(result.rootCrafts, 1)
+  assert.equal(result.rootProduced, 3)
+  assert.equal(result.batchTotalCost, 866)
+  assert.ok(Math.abs(result.batchPerUnitCost - 866 / 3) < 1e-6)
+  assert.equal(result.surplusItems.length, 0)
+  const cmp = computeCraftingRootComparison(result)
+  assert.ok(cmp && cmp.kind === 'craft-cheaper')
+  assert.equal(cmp.diffBatch, 649)
+  assert.ok(Math.abs(cmp.diffPerUnit - (505 - 866 / 3)) < 1e-6)
 })

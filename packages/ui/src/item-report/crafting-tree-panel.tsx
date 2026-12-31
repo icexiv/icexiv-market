@@ -7,6 +7,7 @@ import {
   buildBulkQualityOverrides,
   buildCollapseAllOverrides,
   computeCraftingNodeTotalSavings,
+  computeCraftingRootComparison,
   copyTextToClipboard,
   CRAFT_JOB_ICON_IDS,
   DEFAULT_SHOPPING_GROUP_BY_WORLD,
@@ -76,6 +77,10 @@ interface VisibleTreeRow {
   branchQuantity: number
   /** DAG 全局汇总需求数量（多支路共享时 > branchQuantity） */
   totalDemand: number
+  /** 是否在多条支路中被共享引用（totalDemand > branchQuantity） */
+  isShared: boolean
+  /** 共享且 yield > 1 的展开半成品在后续分支的重复引用（子材料已在首次出现处按全局批数合并展开，避免重复计算误导） */
+  isMergedRepeat: boolean
   canExpand: boolean
   expanded: boolean
 }
@@ -413,6 +418,8 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
     const rootYield = Math.max(1, rootSelected.recipe.yield)
     const rootCrafts = Math.ceil(res.targetCount / rootYield)
     const rows: VisibleTreeRow[] = []
+    const expandedSharedMultiYield = new Set<number>()
+    const stepsMap = stepByItemId()
 
     const walkEdges = (
       edges: readonly EvaluatedIngredientEdge[],
@@ -433,6 +440,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
         const pathKey = `${parentPath}>${edge.itemId}`
         const branchQuantity = parentCrafts * edge.quantity
         const totalDemand = res.nodeDemands.get(edge.itemId) ?? branchQuantity
+        const isShared = totalDemand > branchQuantity
 
         const isLoop = edge.isCycle || ancestors.has(edge.itemId)
         const childSelected = childNode?.selectedRecipe
@@ -444,6 +452,10 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
           !childNode.disabled,
         )
         const expanded = canExpand && isCraftingNodeExpanded(childNode)
+        const childYield = childSelected ? Math.max(1, childSelected.recipe.yield) : 1
+        const isMergedRepeat = Boolean(
+          expanded && isShared && childYield > 1 && expandedSharedMultiYield.has(edge.itemId),
+        )
 
         rows.push({
           pathKey,
@@ -453,13 +465,21 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
           node: childNode,
           branchQuantity,
           totalDemand,
+          isShared,
+          isMergedRepeat,
           canExpand,
           expanded,
         })
 
-        if (expanded && childSelected) {
-          const childYield = Math.max(1, childSelected.recipe.yield)
-          const childCrafts = Math.ceil(branchQuantity / childYield)
+        if (expanded && childSelected && !isMergedRepeat) {
+          let childCrafts = Math.ceil(branchQuantity / childYield)
+          if (isShared && childYield > 1) {
+            expandedSharedMultiYield.add(edge.itemId)
+            const globalStep = stepsMap.get(edge.itemId)
+            if (globalStep && globalStep.crafts > 0) {
+              childCrafts = globalStep.crafts
+            }
+          }
           ancestors.add(edge.itemId)
           walkEdges(childSelected.edges, childCrafts, pathKey, depth + 1, ancestors)
           ancestors.delete(edge.itemId)
@@ -487,30 +507,24 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
     }),
   )
 
-  // 汇总条对比（实际整批自搓成本 vs 直购成品总价）
-  const rootComparison = createMemo(() => {
+  // 汇总条对比（与 Tab 徽标、离线截图共用同一纯函数，按根实际产出件数对齐单件与整批口径）
+  const rootComparison = createMemo(() => computeCraftingRootComparison(props.result))
+  const isMultiYield = () => props.result.rootProduced > 1
+  const displaySummaryCost = () =>
+    isMultiYield() ? props.result.batchPerUnitCost : props.result.batchTotalCost
+  const intermediateSurplusHint = createMemo(() => {
     const res = props.result
-    if (!res.ready || !res.root.selectedRecipe) return null
-    const buyUnit = res.root.buyUnitPrice
-    const craftBatch = res.batchTotalCost
-    const missing = res.batchMissingCount
-    if (buyUnit === null || buyUnit <= 0) {
-      return { kind: 'no-buy' as const, craftBatch, missing }
+    const theo = res.theoreticalUnitCost
+    if (
+      !res.ready ||
+      res.batchMissingCount > 0 ||
+      theo === null ||
+      res.batchPerUnitCost - theo < 0.5 ||
+      !res.surplusItems.some((s) => s.itemId !== res.rootItemId)
+    ) {
+      return null
     }
-    const buyTotal = buyUnit * res.targetCount
-    if (missing > 0) {
-      return { kind: 'incomplete' as const, craftBatch, buyTotal, missing }
-    }
-    const diff = buyTotal - craftBatch
-    const pct = (diff / buyTotal) * 100
-    return {
-      kind: diff > 0 ? ('craft-cheaper' as const) : diff < 0 ? ('buy-cheaper' as const) : ('equal' as const),
-      craftBatch,
-      buyTotal,
-      diff,
-      pct,
-      missing: 0,
-    }
+    return `含半成品余料实购；不含余料摊薄约 ${formatGil(theo)} Gil/件`
   })
 
   // 采购清单分组视图（默认按服务器分组，支持用户手动切换回按类别）
@@ -525,12 +539,20 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
 
   const handleCopyShoppingList = async () => {
     const currentDir = dir()
+    const produced = props.result.rootProduced
+    const crafts = props.result.rootCrafts
+    const title =
+      produced > 1
+        ? `${resolveName(props.itemId)} ×${produced}（${crafts} 批）采购清单`
+        : `${resolveName(props.itemId)} 采购清单`
     const text = formatShoppingListText(props.result.shoppingList, {
-      title: `${resolveName(props.itemId)} 采购清单`,
+      title,
       getItemName: resolveName,
       getWorldName: (id) => currentDir.worldName(id),
       getDcName: (id) => (currentDir.isUnifiedWorldId(id) ? null : currentDir.dcNameById(id)),
       groupByWorld: groupByWorld(),
+      producedCount: produced,
+      craftBatches: crafts,
     })
     try {
       await copyTextToClipboard(text)
@@ -927,10 +949,14 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
               const ct = craftTotal()
               if (!n || ct === null) return undefined
               const parts: string[] = [
-                `自搓 ×${row.branchQuantity} 约 ${formatGil(ct)} Gil${n.craftMissingCount > 0 ? '+' : ''}`,
+                `自搓 ×${row.branchQuantity} 均摊约 ${formatGil(ct)} Gil${n.craftMissingCount > 0 ? '+' : ''}`,
               ]
               if (row.branchQuantity > 1 && n.craftUnitPrice !== null) {
                 parts.push(`单件约 ${formatGil(n.craftUnitPrice)} Gil`)
+              }
+              const step = stepByItemId().get(row.itemId)
+              if (step && step.surplus > 0) {
+                parts.push(`整批搓 ${step.crafts} 次产 ${step.produced}（余 ×${step.surplus}）`)
               }
               if (s !== null && s >= 1) {
                 parts.push(
@@ -1089,21 +1115,45 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
               const s = stepInfo()
               return s && (s.crafts > 1 || s.yield > 1) ? s : undefined
             }
+            const renderSharedDemandBadge = () => (
+              <Show when={row.isShared}>
+                <span
+                  data-shared-demand={row.itemId}
+                  title={`多支路共享材料：本支路需 ×${row.branchQuantity}，全树合并共需 ×${row.totalDemand}`}
+                  class="shrink-0 rounded bg-muted/75 px-1 py-px text-[10px] font-normal tabular-nums text-muted-foreground"
+                >
+                  共×{row.totalDemand}
+                </span>
+              </Show>
+            )
             const renderCraftStepBadge = () => (
-              <Show when={stepBadgeInfo()}>
-                {(s) => {
-                  const tip = () =>
-                    `第 ${s().order} 步 · ${getCraftJobName(s().job)} Lv.${s().level} · 需搓 ${s().crafts} 次（产 ${s().produced}${s().surplus > 0 ? `，余 ×${s().surplus}` : ''}）`
-                  return (
-                    <span
-                      data-craft-step-count={row.itemId}
-                      title={tip()}
-                      class="shrink-0 rounded bg-muted/90 px-1 py-px text-[10px] font-medium tabular-nums text-muted-foreground"
-                    >
-                      搓{s().crafts}次
-                    </span>
-                  )
-                }}
+              <Show
+                when={!row.isMergedRepeat}
+                fallback={
+                  <span
+                    data-craft-step-merged={row.itemId}
+                    title={`全树合并共需 ×${row.totalDemand}，制作材料已在上方分支合并计入采购清单`}
+                    class="shrink-0 rounded bg-muted/75 px-1 py-px text-[10px] font-normal text-muted-foreground"
+                  >
+                    已合并
+                  </span>
+                }
+              >
+                <Show when={stepBadgeInfo()}>
+                  {(s) => {
+                    const tip = () =>
+                      `第 ${s().order} 步 · ${getCraftJobName(s().job)} Lv.${s().level} · ${row.isShared ? `全树合并共需 ×${row.totalDemand}，` : ''}需搓 ${s().crafts} 次（产 ${s().produced}${s().surplus > 0 ? `，余 ×${s().surplus}` : ''}）`
+                    return (
+                      <span
+                        data-craft-step-count={row.itemId}
+                        title={tip()}
+                        class="shrink-0 rounded bg-muted/90 px-1 py-px text-[10px] font-medium tabular-nums text-muted-foreground"
+                      >
+                        搓{s().crafts}次
+                      </span>
+                    )
+                  }}
+                </Show>
               </Show>
             )
 
@@ -1247,6 +1297,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                     </Show>
 
                     {recipeControls(false)}
+                    {renderSharedDemandBadge()}
                     {renderCraftStepBadge()}
 
                     <Show when={row.edge.isCycle}>
@@ -1411,6 +1462,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                                       <span class="shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground">
                                         ×{row.branchQuantity}
                                       </span>
+                                      {renderSharedDemandBadge()}
                                     </div>
                                     <div class="mt-0.5 flex min-w-0 items-center gap-1.5 pl-7 text-[10px] leading-tight tabular-nums text-muted-foreground/80">
                                       <Show when={ready() || props.error}>
@@ -1528,6 +1580,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                                       <span class="shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground">
                                         ×{row.branchQuantity}
                                       </span>
+                                      {renderSharedDemandBadge()}
                                     </div>
 
                                     <ButtonPrimitive
@@ -1714,6 +1767,15 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
               实购合计约 {formatGil(props.result.batchTotalCost)}
               <Show when={props.result.batchMissingCount > 0}>+</Show> Gil
             </span>
+            <Show when={isMultiYield()}>
+              <span
+                data-shopping-batch-note
+                class="text-[11px] text-muted-foreground"
+              >
+                {props.result.rootCrafts} 批产×{props.result.rootProduced} · 约 {formatGil(props.result.batchPerUnitCost)}
+                <Show when={props.result.batchMissingCount > 0}>+</Show>/件
+              </span>
+            </Show>
             <span class="text-[11px] text-muted-foreground">
               共 {props.result.shoppingList.length} 项去重叶子材料
             </span>
@@ -1722,17 +1784,29 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
 
         <div class={compactSide ? 'flex w-full flex-wrap items-center justify-between gap-1.5' : 'flex w-full flex-wrap items-center justify-between gap-1.5 sm:w-auto sm:justify-end'}>
           <Show when={compactSide}>
-            <div class="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+            <div class="inline-flex flex-wrap items-center gap-1.5 text-xs font-semibold text-foreground">
               <span>采购清单</span>
               <span class="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-muted px-1.5 text-[10px] leading-none font-medium tabular-nums text-muted-foreground">
                 {props.result.shoppingList.length}
               </span>
+              <Show when={interactive() && isMultiYield()}>
+                <span
+                  data-shopping-batch-note
+                  class="text-[11px] font-normal tabular-nums text-muted-foreground"
+                >
+                  {props.result.rootCrafts} 批产×{props.result.rootProduced} · {formatGil(props.result.batchTotalCost)}
+                  <Show when={props.result.batchMissingCount > 0}>+</Show>
+                </span>
+              </Show>
             </div>
           </Show>
           <Show
             when={interactive()}
             fallback={
               <span class="text-[11px] font-medium tabular-nums text-muted-foreground">
+                <Show when={isMultiYield()}>
+                  {props.result.rootCrafts} 批产×{props.result.rootProduced} ·{' '}
+                </Show>
                 合计 {formatGil(props.result.batchTotalCost)}
                 <Show when={props.result.batchMissingCount > 0}>+</Show> Gil
               </span>
@@ -2123,6 +2197,8 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
           ready={ready()}
           isMobile={isMobile()}
           usedWorldCount={props.fullScopeUsedWorldCount ?? 0}
+          rootProduced={props.result.rootProduced}
+          rootCrafts={props.result.rootCrafts}
           computeAnalysis={props.computeCrossWorldAnalysis!}
           onSelect={props.onPurchaseScopeChange!}
         />
@@ -2278,6 +2354,8 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                 ready={ready()}
                 isMobile
                 usedWorldCount={props.fullScopeUsedWorldCount ?? 0}
+                rootProduced={props.result.rootProduced}
+                rootCrafts={props.result.rootCrafts}
                 computeAnalysis={props.computeCrossWorldAnalysis!}
                 onSelect={props.onPurchaseScopeChange!}
               />
@@ -2407,19 +2485,50 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
             when={ready()}
             fallback={<Skeleton class="h-4 w-28 sm:w-36" />}
           >
-            <span
-              class="whitespace-nowrap font-medium text-foreground"
-              data-crafting-batch-total
-              title={`${props.hasNodeOverrides ? '当前方案' : '最优自搓'}约 ${formatGil(props.result.batchTotalCost)}${props.result.batchMissingCount > 0 ? '+' : ''} Gil`}
-            >
-              <span class="font-normal text-muted-foreground">
-                <span class="hidden sm:inline">{props.hasNodeOverrides ? '当前方案' : '最优自搓'}</span>
-                约{' '}
-              </span>
-              {formatGil(props.result.batchTotalCost)}
-              <Show when={props.result.batchMissingCount > 0}>+</Show>
-              <span class="ml-0.5 font-normal text-muted-foreground">Gil</span>
-            </span>
+            {(() => {
+              const summaryTitle = () => {
+                const prefix = props.hasNodeOverrides ? '当前方案' : '最优自搓'
+                const plus = props.result.batchMissingCount > 0 ? '+' : ''
+                const parts: string[] = isMultiYield()
+                  ? [
+                      `${prefix}单件约 ${formatGil(props.result.batchPerUnitCost)}${plus} Gil`,
+                      `${props.result.rootCrafts} 批产 ${props.result.rootProduced} 件实购合计 ${formatGil(props.result.batchTotalCost)}${plus} Gil`,
+                    ]
+                  : [`${prefix}约 ${formatGil(props.result.batchTotalCost)}${plus} Gil`]
+                const surplusNote = intermediateSurplusHint()
+                if (surplusNote) parts.push(surplusNote)
+                return parts.join(' · ')
+              }
+              return (
+                <>
+                  <span
+                    class="whitespace-nowrap font-medium text-foreground"
+                    data-crafting-batch-total
+                    title={summaryTitle()}
+                  >
+                    <span class="font-normal text-muted-foreground">
+                      <span class="hidden sm:inline">{props.hasNodeOverrides ? '当前方案' : '最优自搓'}</span>
+                      约{' '}
+                    </span>
+                    {formatGil(displaySummaryCost())}
+                    <Show when={props.result.batchMissingCount > 0}>+</Show>
+                    <span class="ml-0.5 font-normal text-muted-foreground">
+                      {isMultiYield() ? 'Gil/件' : 'Gil'}
+                    </span>
+                  </span>
+                  <Show when={isMultiYield()}>
+                    <span
+                      data-crafting-batch-subtotal
+                      title={`${props.result.rootCrafts} 批产 ${props.result.rootProduced} 件实购合计约 ${formatGil(props.result.batchTotalCost)}${props.result.batchMissingCount > 0 ? '+' : ''} Gil`}
+                      class="hidden whitespace-nowrap text-[11px] font-normal text-muted-foreground md:inline"
+                    >
+                      整批 {formatGil(props.result.batchTotalCost)}
+                      <Show when={props.result.batchMissingCount > 0}>+</Show>
+                    </span>
+                  </Show>
+                </>
+              )
+            })()}
 
             <Show when={rootComparison()}>
               {(cmp) => {
@@ -2428,18 +2537,39 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                   <>
                     <Show when={cmp().kind === 'craft-cheaper'}>
                       {(() => {
-                        const c = () => cmp() as { diff: number; pct: number }
+                        const c = () => cmp() as {
+                          diffPerUnit: number
+                          diffBatch: number
+                          craftBatch: number
+                          buyBatch: number
+                          produced: number
+                          pct: number
+                        }
                         const pctText = () => `${c().pct.toFixed(1)}%`
+                        const diffVal = () => (isMultiYield() ? c().diffPerUnit : c().diffBatch)
+                        const unitSuffix = () => (isMultiYield() ? '/件' : '')
+                        const tip = () => {
+                          const base = isMultiYield()
+                            ? `单件较直购${qSuffix()}省 ${formatGil(c().diffPerUnit)} Gil (${pctText()}) · 整批(×${c().produced}) ${formatGil(c().craftBatch)} vs 直购 ${formatGil(c().buyBatch)} 省 ${formatGil(c().diffBatch)} Gil`
+                            : `较直购${qSuffix()}省 ${formatGil(c().diffBatch)} Gil (${pctText()})`
+                          const surplusNote = intermediateSurplusHint()
+                          return surplusNote ? `${base} · ${surplusNote}` : base
+                        }
                         return (
                           <span
-                            title={`较直购${qSuffix()}省 ${formatGil(c().diff)} Gil (${pctText()})`}
+                            title={tip()}
                             class="inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-md border border-emerald-200 bg-emerald-50 px-1.5 text-[11px] font-medium text-emerald-700"
                           >
                             <span class="hidden sm:inline">
-                              较直购{qSuffix()}省 {formatGil(c().diff)} ({pctText()})
+                              <Show
+                                when={!isMultiYield() || Math.round(diffVal()) >= 1}
+                                fallback={`较直购${qSuffix()}整批省 ${formatGil(c().diffBatch)} (${pctText()})`}
+                              >
+                                较直购{qSuffix()}省 {formatGil(diffVal())}{unitSuffix()} ({pctText()})
+                              </Show>
                             </span>
                             <span class="sm:hidden">
-                              省 {c().pct >= 1 ? pctText() : formatGil(c().diff)}
+                              省 {c().pct >= 1 ? pctText() : formatGil(diffVal())}
                             </span>
                           </span>
                         )
@@ -2447,19 +2577,47 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                     </Show>
                     <Show when={cmp().kind === 'buy-cheaper'}>
                       {(() => {
-                        const c = () => cmp() as { diff: number }
+                        const c = () => cmp() as {
+                          diffPerUnit: number
+                          diffBatch: number
+                          craftBatch: number
+                          buyBatch: number
+                          produced: number
+                        }
+                        const diffVal = () => (isMultiYield() ? -c().diffPerUnit : -c().diffBatch)
+                        const unitSuffix = () => (isMultiYield() ? '/件' : '')
+                        const tip = () => {
+                          const base = isMultiYield()
+                            ? `单件较直购${qSuffix()}贵 ${formatGil(-c().diffPerUnit)} Gil · 整批(×${c().produced}) ${formatGil(c().craftBatch)} vs 直购 ${formatGil(c().buyBatch)} 贵 ${formatGil(-c().diffBatch)} Gil · 建议直购`
+                            : `较直购${qSuffix()}贵 ${formatGil(-c().diffBatch)} Gil · 建议直购`
+                          const surplusNote = intermediateSurplusHint()
+                          return surplusNote ? `${base} · ${surplusNote}` : base
+                        }
                         return (
                           <span
-                            title={`较直购${qSuffix()}贵 ${formatGil(-c().diff)} Gil · 建议直购`}
+                            title={tip()}
                             class="inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-md border border-border bg-background px-1.5 text-[11px] text-muted-foreground"
                           >
                             <span class="hidden sm:inline">
-                              较直购{qSuffix()}贵 {formatGil(-c().diff)} · 建议直购
+                              <Show
+                                when={!isMultiYield() || Math.round(diffVal()) >= 1}
+                                fallback={`较直购${qSuffix()}整批贵 ${formatGil(-c().diffBatch)} · 建议直购`}
+                              >
+                                较直购{qSuffix()}贵 {formatGil(diffVal())}{unitSuffix()} · 建议直购
+                              </Show>
                             </span>
                             <span class="sm:hidden">建议直购</span>
                           </span>
                         )
                       })()}
+                    </Show>
+                    <Show when={cmp().kind === 'equal'}>
+                      <span
+                        title={`与直购${qSuffix()}持平`}
+                        class="inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-md border border-border bg-background px-1.5 text-[11px] text-muted-foreground"
+                      >
+                        与直购持平
+                      </span>
                     </Show>
                     <Show when={cmp().kind === 'incomplete'}>
                       <span class="inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-md border border-amber-200/90 bg-amber-50/85 px-1.5 text-[11px] font-medium text-amber-800">
@@ -2582,6 +2740,8 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
     <Show when={interactive() && isMobile()}>
       <MobileCraftBottomBar
         ready={ready()}
+        rootProduced={props.result.rootProduced}
+        batchPerUnitCost={props.result.batchPerUnitCost}
         batchTotalCost={props.result.batchTotalCost}
         batchMissingCount={props.result.batchMissingCount}
         shoppingCount={props.result.shoppingList.length}

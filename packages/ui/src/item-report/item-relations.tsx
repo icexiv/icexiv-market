@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, on, Show } from 'solid-js'
 import {
   buildCraftingGraph,
   collectCraftingPrefetchIds,
+  computeCraftingRootComparison,
   createQueryResource,
   defaultCraftingDataProvider,
   evaluateCraftingTree,
@@ -197,7 +198,6 @@ export function createCraftingWorkbench(opts: CraftingWorkbenchOptions) {
       opts.itemId(),
       treeMarketData(),
       {
-        targetCount: 1,
         rootQuality: opts.quality(),
         includeCrystals: includeCrystals(),
         includeNpcShop: includeNpcShop(),
@@ -220,7 +220,6 @@ export function createCraftingWorkbench(opts: CraftingWorkbenchOptions) {
       opts.itemId(),
       treeMarketData(),
       {
-        targetCount: 1,
         rootQuality: opts.quality(),
         includeCrystals: includeCrystals(),
         includeNpcShop: includeNpcShop(),
@@ -262,33 +261,39 @@ export function createCraftingWorkbench(opts: CraftingWorkbenchOptions) {
   const tabBadge = createMemo<ItemReportCraftTabBadge | null>(() => {
     const res = craftingResult()
     if (!res || !res.ready || !res.root.selectedRecipe || res.batchTotalCost <= 0) return null
-    const costText = `约 ${formatCompactCost(res.batchTotalCost)}${res.batchMissingCount > 0 ? '+' : ''}`
-    const buyUnit = res.root.buyUnitPrice
-    if (res.batchMissingCount === 0 && buyUnit !== null && buyUnit > 0) {
-      const buyTotal = buyUnit * res.targetCount
-      const diff = buyTotal - res.batchTotalCost
-      const pct = (diff / buyTotal) * 100
-      if (diff > 0 && pct >= 1) {
-        const pctLabel = pct >= 10 ? `${Math.round(pct)}%` : `${pct.toFixed(1)}%`
-        return {
-          costText,
-          savingsText: `省 ${pctLabel}`,
-          isCheaper: true,
-          title: `最优自搓约 ${formatGil(res.batchTotalCost)} Gil，较直购省 ${formatGil(diff)} Gil (${pct.toFixed(1)}%)`,
-        }
+    const isMulti = res.rootProduced > 1
+    const displayCost = isMulti ? res.batchPerUnitCost : res.batchTotalCost
+    const costText = `约 ${formatCompactCost(displayCost)}${res.batchMissingCount > 0 ? '+' : ''}${isMulti ? '/件' : ''}`
+    const cmp = computeCraftingRootComparison(res)
+    const batchNote = isMulti
+      ? `（${res.rootCrafts} 批产 ${res.rootProduced} 共 ${formatGil(res.batchTotalCost)} Gil）`
+      : ''
+    if (cmp && cmp.kind === 'craft-cheaper' && cmp.pct >= 1) {
+      const pctLabel = cmp.pct >= 10 ? `${Math.round(cmp.pct)}%` : `${cmp.pct.toFixed(1)}%`
+      return {
+        costText,
+        savingsText: `省 ${pctLabel}`,
+        isCheaper: true,
+        title: isMulti
+          ? `单件自搓约 ${formatGil(cmp.craftPerUnit)} Gil${batchNote}，较直购省 ${formatGil(cmp.diffPerUnit)} Gil/件 (${cmp.pct.toFixed(1)}%)`
+          : `最优自搓约 ${formatGil(cmp.craftBatch)} Gil，较直购省 ${formatGil(cmp.diffBatch)} Gil (${cmp.pct.toFixed(1)}%)`,
       }
-      if (diff < 0) {
-        return {
-          costText,
-          isCheaper: false,
-          title: `自搓约 ${formatGil(res.batchTotalCost)} Gil（较直购贵 ${formatGil(-diff)} Gil，建议直购）`,
-        }
+    }
+    if (cmp && cmp.kind === 'buy-cheaper') {
+      return {
+        costText,
+        isCheaper: false,
+        title: isMulti
+          ? `单件自搓约 ${formatGil(cmp.craftPerUnit)} Gil${batchNote}（较直购贵 ${formatGil(-cmp.diffPerUnit)} Gil/件，建议直购）`
+          : `自搓约 ${formatGil(cmp.craftBatch)} Gil（较直购贵 ${formatGil(-cmp.diffBatch)} Gil，建议直购）`,
       }
     }
     return {
       costText,
       isCheaper: false,
-      title: `当前自搓估算约 ${formatGil(res.batchTotalCost)}${res.batchMissingCount > 0 ? '+' : ''} Gil`,
+      title: isMulti
+        ? `当前单件自搓估算约 ${formatGil(displayCost)}${res.batchMissingCount > 0 ? '+' : ''} Gil${batchNote}`
+        : `当前自搓估算约 ${formatGil(res.batchTotalCost)}${res.batchMissingCount > 0 ? '+' : ''} Gil`,
     }
   })
 
