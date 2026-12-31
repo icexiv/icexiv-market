@@ -230,6 +230,7 @@ export function MobileCraftBottomBar(props: {
   comparison: MobileCraftComparison
   qualitySuffix: string
   isScopeFiltered: boolean
+  includeTax?: boolean
 }) {
   const isMulti = () => props.rootProduced > 1
   const displayCost = () => (isMulti() ? props.batchPerUnitCost : props.batchTotalCost)
@@ -266,6 +267,11 @@ export function MobileCraftBottomBar(props: {
                 >
                   · 批 {formatGil(props.batchTotalCost)}
                   <Show when={props.batchMissingCount > 0}>+</Show>
+                </span>
+              </Show>
+              <Show when={props.includeTax}>
+                <span data-mobile-tax-note class="ml-1 text-[10px] font-normal text-muted-foreground">
+                  含5%税
                 </span>
               </Show>
             </div>

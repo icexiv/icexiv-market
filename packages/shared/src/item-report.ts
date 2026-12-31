@@ -60,6 +60,8 @@ export interface ItemReportCraftingData {
   includeCrystals?: boolean
   /** 是否对比 NPC 金币商店价，默认 true */
   includeNpcShop?: boolean
+  /** 是否计入市场板子 5% 买家税（NPC 免税），默认 true */
+  includeTax?: boolean
 }
 
 export interface NormalizedCraftingItem {
@@ -76,6 +78,7 @@ export interface NormalizedItemReportCrafting {
   snapshots: ReadonlyMap<number, AggregatedItemData>
   includeCrystals: boolean
   includeNpcShop: boolean
+  includeTax: boolean
 }
 
 /** Versioned external JSON transport; normalization is shared with browser fetches. */
@@ -222,6 +225,7 @@ function normalizeReportCrafting(
     snapshots,
     includeCrystals: crafting.includeCrystals === true,
     includeNpcShop: crafting.includeNpcShop !== false,
+    includeTax: crafting.includeTax !== false,
   }
 }
 
@@ -280,6 +284,7 @@ export function evaluateReportCrafting(
       rootQuality: effectiveQuality,
       includeCrystals: crafting.includeCrystals,
       includeNpcShop: crafting.includeNpcShop,
+      includeTax: crafting.includeTax,
       rootMarketPriceOverride,
     },
     provider,

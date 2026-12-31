@@ -75,9 +75,10 @@ export interface CraftingWorkbenchOptions {
  * - 切到「合成分析」Tab 时秒出完整双列工作台，且切换 Tab 保留用户偏好与节点覆写。
  */
 export function createCraftingWorkbench(opts: CraftingWorkbenchOptions) {
-  // 计价口径/偏好（默认不计入水晶、含 NPC 商店价、全范围采购），与节点手动覆写彻底解耦
+  // 计价口径/偏好（默认不计入水晶、含 NPC 商店价、含 5% 买家税、全范围采购），与节点手动覆写彻底解耦
   const [includeCrystals, setIncludeCrystals] = createSignal(false)
   const [includeNpcShop, setIncludeNpcShop] = createSignal(true)
+  const [includeTax, setIncludeTax] = createSignal(true)
   const [purchaseScope, setPurchaseScope] = createSignal<CraftingPurchaseScope>({ kind: 'all' })
   // 节点级手动覆写（仅此状态触发与被「按最优恢复」重置）
   const [overrides, setOverrides] = createSignal<ReadonlyMap<number, CraftingNodeOverride>>(new Map())
@@ -201,6 +202,7 @@ export function createCraftingWorkbench(opts: CraftingWorkbenchOptions) {
         rootQuality: opts.quality(),
         includeCrystals: includeCrystals(),
         includeNpcShop: includeNpcShop(),
+        includeTax: includeTax(),
         overrides: overrides(),
         rootMarketPriceOverride: opts.rootMarketPrice(),
       },
@@ -223,6 +225,7 @@ export function createCraftingWorkbench(opts: CraftingWorkbenchOptions) {
         rootQuality: opts.quality(),
         includeCrystals: includeCrystals(),
         includeNpcShop: includeNpcShop(),
+        includeTax: includeTax(),
         overrides: overrides(),
         rootMarketPriceOverride: opts.rootMarketPrice(),
         allowedWorldIds: allowed,
@@ -247,13 +250,14 @@ export function createCraftingWorkbench(opts: CraftingWorkbenchOptions) {
   const computeCrossWorldAnalysis = () => {
     const base = fullScopeResult()
     if (!base) {
-      return solveCrossWorldPurchasePlans([], new Map(), candidateWorldIds(), includeNpcShop())
+      return solveCrossWorldPurchasePlans([], new Map(), candidateWorldIds(), includeNpcShop(), includeTax())
     }
     return solveCrossWorldPurchasePlans(
       base.shoppingList,
       base.nodes,
       candidateWorldIds(),
       includeNpcShop(),
+      includeTax(),
     )
   }
 
@@ -268,6 +272,7 @@ export function createCraftingWorkbench(opts: CraftingWorkbenchOptions) {
     const batchNote = isMulti
       ? `（${res.rootCrafts} 批产 ${res.rootProduced} 共 ${formatGil(res.batchTotalCost)} Gil）`
       : ''
+    const taxNote = res.includeTax ? '（含 5% 买家税）' : ''
     if (cmp && cmp.kind === 'craft-cheaper' && cmp.pct >= 1) {
       const pctLabel = cmp.pct >= 10 ? `${Math.round(cmp.pct)}%` : `${cmp.pct.toFixed(1)}%`
       return {
@@ -275,8 +280,8 @@ export function createCraftingWorkbench(opts: CraftingWorkbenchOptions) {
         savingsText: `省 ${pctLabel}`,
         isCheaper: true,
         title: isMulti
-          ? `单件自搓约 ${formatGil(cmp.craftPerUnit)} Gil${batchNote}，较直购省 ${formatGil(cmp.diffPerUnit)} Gil/件 (${cmp.pct.toFixed(1)}%)`
-          : `最优自搓约 ${formatGil(cmp.craftBatch)} Gil，较直购省 ${formatGil(cmp.diffBatch)} Gil (${cmp.pct.toFixed(1)}%)`,
+          ? `单件自搓约 ${formatGil(cmp.craftPerUnit)} Gil${batchNote}${taxNote}，较直购省 ${formatGil(cmp.diffPerUnit)} Gil/件 (${cmp.pct.toFixed(1)}%)`
+          : `最优自搓约 ${formatGil(cmp.craftBatch)} Gil${taxNote}，较直购省 ${formatGil(cmp.diffBatch)} Gil (${cmp.pct.toFixed(1)}%)`,
       }
     }
     if (cmp && cmp.kind === 'buy-cheaper') {
@@ -284,16 +289,16 @@ export function createCraftingWorkbench(opts: CraftingWorkbenchOptions) {
         costText,
         isCheaper: false,
         title: isMulti
-          ? `单件自搓约 ${formatGil(cmp.craftPerUnit)} Gil${batchNote}（较直购贵 ${formatGil(-cmp.diffPerUnit)} Gil/件，建议直购）`
-          : `自搓约 ${formatGil(cmp.craftBatch)} Gil（较直购贵 ${formatGil(-cmp.diffBatch)} Gil，建议直购）`,
+          ? `单件自搓约 ${formatGil(cmp.craftPerUnit)} Gil${batchNote}${taxNote}（较直购贵 ${formatGil(-cmp.diffPerUnit)} Gil/件，建议直购）`
+          : `自搓约 ${formatGil(cmp.craftBatch)} Gil${taxNote}（较直购贵 ${formatGil(-cmp.diffBatch)} Gil，建议直购）`,
       }
     }
     return {
       costText,
       isCheaper: false,
       title: isMulti
-        ? `当前单件自搓估算约 ${formatGil(displayCost)}${res.batchMissingCount > 0 ? '+' : ''} Gil${batchNote}`
-        : `当前自搓估算约 ${formatGil(res.batchTotalCost)}${res.batchMissingCount > 0 ? '+' : ''} Gil`,
+        ? `当前单件自搓估算约 ${formatGil(displayCost)}${res.batchMissingCount > 0 ? '+' : ''} Gil${batchNote}${taxNote}`
+        : `当前自搓估算约 ${formatGil(res.batchTotalCost)}${res.batchMissingCount > 0 ? '+' : ''} Gil${taxNote}`,
     }
   })
 
@@ -310,6 +315,8 @@ export function createCraftingWorkbench(opts: CraftingWorkbenchOptions) {
     setIncludeCrystals,
     includeNpcShop,
     setIncludeNpcShop,
+    includeTax,
+    setIncludeTax,
     isMultiWorldScope,
     baseScopeLabel,
     candidateWorldIds,
@@ -353,6 +360,8 @@ export function CraftingAnalysisCard(props: { state: CraftingWorkbenchState }) {
             onIncludeCrystalsChange={props.state.setIncludeCrystals}
             includeNpcShop={props.state.includeNpcShop()}
             onIncludeNpcShopChange={props.state.setIncludeNpcShop}
+            includeTax={props.state.includeTax()}
+            onIncludeTaxChange={props.state.setIncludeTax}
             isMultiWorldScope={props.state.isMultiWorldScope()}
             baseScopeLabel={props.state.baseScopeLabel()}
             candidateWorldCount={props.state.candidateWorldIds().length}

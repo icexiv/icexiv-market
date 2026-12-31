@@ -4,10 +4,12 @@ import { Root as ButtonPrimitive } from '@kobalte/core/button'
 import { Checkbox } from '@kobalte/core/checkbox'
 import { Tabs as TabsPrimitive } from '@kobalte/core/tabs'
 import {
+  applyMarketBuyerTax,
   buildBulkQualityOverrides,
   buildCollapseAllOverrides,
   computeCraftingNodeTotalSavings,
   computeCraftingRootComparison,
+  computeNodeDirectBuyTotal,
   copyTextToClipboard,
   CRAFT_JOB_ICON_IDS,
   DEFAULT_SHOPPING_GROUP_BY_WORLD,
@@ -99,6 +101,7 @@ function buildQualityCellData(
   node: EvaluatedCraftingNode | undefined,
   hq: boolean,
   includeNpcShop: boolean,
+  includeTax: boolean,
   quantity: number,
   allowedWorldIds: ReadonlySet<number> | undefined,
   dir: WorldDirectory,
@@ -112,7 +115,8 @@ function buildQualityCellData(
   const marketPrice = positiveNum(quote.price)
   const worldId = marketPrice !== undefined ? quote.worldId : undefined
   const npcPrice = !hq && includeNpcShop ? positiveNum(node.npcUnitPrice) : undefined
-  const useNpc = npcPrice !== undefined && (marketPrice === undefined || npcPrice <= marketPrice)
+  const taxedMarketUnit = marketPrice !== undefined ? applyMarketBuyerTax(marketPrice, includeTax) : undefined
+  const useNpc = npcPrice !== undefined && (taxedMarketUnit === undefined || npcPrice <= taxedMarketUnit)
 
   const displayPrice = useNpc ? npcPrice : marketPrice
   if (displayPrice === undefined) return null
@@ -123,18 +127,25 @@ function buildQualityCellData(
   const unified = region ? dir.isUnifiedScopeRegion(region) : dir.isUnifiedScopeRegion(fallbackRegion)
   const legacyLabel = unified && worldName ? getLegacyChinaDcLabel(worldName) : null
   const locationPart = useNpc
-    ? (marketPrice !== undefined ? `NPC 商店（板子 ${formatGil(marketPrice)} Gil）` : 'NPC 金币商店')
+    ? (marketPrice !== undefined
+        ? (includeTax
+            ? `NPC 商店（免税 · 板子 ${formatGil(marketPrice)}，含税 ${formatGil(taxedMarketUnit!)} Gil）`
+            : `NPC 商店（板子 ${formatGil(marketPrice)} Gil）`)
+        : 'NPC 金币商店')
     : unified
       ? (worldName ? (legacyLabel ? `${worldName}（${legacyLabel}）` : worldName) : null)
       : (dcName && worldName ? `${dcName} · ${worldName}` : worldName || dcName)
 
   const avg = positiveNum(qData?.averageSalePrice)
   const vel = positiveNum(qData?.dailySaleVelocity)
+  const lineTotal = useNpc ? displayPrice * quantity : applyMarketBuyerTax(displayPrice * quantity, includeTax)
   const parts = [
     useNpc
       ? `NPC ${formatGil(displayPrice)} Gil`
       : `${hq ? 'HQ' : 'NQ'} 最低 ${formatGil(displayPrice)} Gil`,
-    quantity > 1 ? `×${quantity} 小计 ${formatGil(displayPrice * quantity)} Gil` : null,
+    quantity > 1
+      ? `×${quantity} ${!useNpc && includeTax ? '含税小计' : '小计'} ${formatGil(lineTotal)} Gil`
+      : (!useNpc && includeTax ? `含 5% 税实付 ${formatGil(lineTotal)} Gil` : null),
     locationPart,
     avg ? `均价 ${formatGil(avg)} Gil` : null,
     vel ? `销量 ${formatVelocityShort(vel)}` : null,
@@ -305,6 +316,8 @@ export interface CraftingTreePanelProps {
   onIncludeCrystalsChange?: (val: boolean) => void
   includeNpcShop: boolean
   onIncludeNpcShopChange?: (val: boolean) => void
+  includeTax?: boolean
+  onIncludeTaxChange?: (val: boolean) => void
   /** 页面顶部范围是否包含多个服务器（仅多服时展示跨服采购策略下拉） */
   isMultiWorldScope?: boolean
   baseScopeLabel?: string
@@ -337,6 +350,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
   const itemsMetadataReady = () => props.resolveItemName !== undefined || isItemsLoaded()
   const iconLoading = (): 'lazy' | 'eager' => (interactive() ? 'lazy' : 'eager')
   const currentOverrides = () => props.overrides ?? EMPTY_OVERRIDES
+  const includeTax = () => props.includeTax ?? props.result.includeTax
 
   const [narrowTab, setNarrowTab] = createSignal<CraftingPanelTab>('tree')
   const [checkedShopping, setCheckedShopping] = createSignal<ReadonlySet<number>>(new Set())
@@ -553,6 +567,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
       groupByWorld: groupByWorld(),
       producedCount: produced,
       craftBatches: crafts,
+      includeTax: includeTax(),
     })
     try {
       await copyTextToClipboard(text)
@@ -586,7 +601,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
     const knownNonHq = () => Boolean(p.node && itemsMetadataReady() && !p.node.canBeHq)
     const isScopeFiltered = () => Boolean(props.allowedWorldIds)
     const cellData = createMemo(() =>
-      buildQualityCellData(p.node, p.hq, props.includeNpcShop, p.quantity, props.allowedWorldIds, dir(), fallbackRegion()),
+      buildQualityCellData(p.node, p.hq, props.includeNpcShop, includeTax(), p.quantity, props.allowedWorldIds, dir(), fallbackRegion()),
     )
     const qualityKey = (): MarketQuality => (p.hq ? 'hq' : 'nq')
     const isSelected = () => {
@@ -762,10 +777,10 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
   }) => {
     const isScopeFiltered = () => Boolean(props.allowedWorldIds)
     const nqData = createMemo(() =>
-      buildQualityCellData(p.node, false, props.includeNpcShop, p.quantity, props.allowedWorldIds, dir(), fallbackRegion()),
+      buildQualityCellData(p.node, false, props.includeNpcShop, includeTax(), p.quantity, props.allowedWorldIds, dir(), fallbackRegion()),
     )
     const hqData = createMemo(() =>
-      buildQualityCellData(p.node, true, props.includeNpcShop, p.quantity, props.allowedWorldIds, dir(), fallbackRegion()),
+      buildQualityCellData(p.node, true, props.includeNpcShop, includeTax(), p.quantity, props.allowedWorldIds, dir(), fallbackRegion()),
     )
     const activeQuality = (): MarketQuality => {
       const n = p.node
@@ -918,13 +933,13 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
             }
             const buyTotal = () => {
               const n = node()
-              if (!n || !ready() || n.buyUnitPrice === null) return null
-              return n.buyUnitPrice * row.branchQuantity
+              if (!n || !ready()) return null
+              return computeNodeDirectBuyTotal(n, row.branchQuantity, includeTax())
             }
             const totalSavings = () => {
               const n = node()
               if (!n || !ready()) return null
-              return computeCraftingNodeTotalSavings(n, row.branchQuantity)
+              return computeCraftingNodeTotalSavings(n, row.branchQuantity, includeTax())
             }
             const showExpandCraftHint = () => {
               const n = node()
@@ -1443,7 +1458,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                             fallback={(() => {
                               // 非可制作纯叶子行：保持原有 49px 账单风两列结构不动
                               const nqCell = createMemo(() =>
-                                buildQualityCellData(node(), false, props.includeNpcShop, row.branchQuantity, props.allowedWorldIds, dir(), fallbackRegion()),
+                                buildQualityCellData(node(), false, props.includeNpcShop, includeTax(), row.branchQuantity, props.allowedWorldIds, dir(), fallbackRegion()),
                               )
                               const isScopeFiltered = () => Boolean(props.allowedWorldIds)
                               return (
@@ -1534,6 +1549,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                                   n(),
                                   activeBuyQuality() === 'hq',
                                   props.includeNpcShop,
+                                  includeTax(),
                                   row.branchQuantity,
                                   props.allowedWorldIds,
                                   dir(),
@@ -1776,6 +1792,9 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                 <Show when={props.result.batchMissingCount > 0}>+</Show>/件
               </span>
             </Show>
+            <Show when={includeTax()}>
+              <span class="text-[11px] text-muted-foreground">含 5% 买家税</span>
+            </Show>
             <span class="text-[11px] text-muted-foreground">
               共 {props.result.shoppingList.length} 项去重叶子材料
             </span>
@@ -1809,6 +1828,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                 </Show>
                 合计 {formatGil(props.result.batchTotalCost)}
                 <Show when={props.result.batchMissingCount > 0}>+</Show> Gil
+                <Show when={includeTax()}> · 含5%税</Show>
               </span>
             }
           >
@@ -1984,7 +2004,15 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
 
                                 <span
                                   class="pl-1 text-right text-[13px] font-medium whitespace-nowrap tabular-nums text-foreground"
-                                  title={item.unitPrice !== null && item.quantity > 1 ? `${formatGil(item.unitPrice)} × ${item.quantity}` : undefined}
+                                  title={
+                                    item.unitPrice !== null && item.totalPrice !== null
+                                      ? (includeTax() && item.buySource === 'market' && (item.taxAmount ?? 0) > 0
+                                          ? `${formatGil(item.unitPrice)} × ${item.quantity} + 税 ${formatGil(item.taxAmount!)} = ${formatGil(item.totalPrice)} Gil`
+                                          : item.quantity > 1
+                                            ? `${formatGil(item.unitPrice)} × ${item.quantity}`
+                                            : undefined)
+                                      : undefined
+                                  }
                                 >
                                   {item.totalPrice !== null ? formatGil(item.totalPrice) : '缺货'}
                                 </span>
@@ -2155,7 +2183,15 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                               </Show>
                               <span
                                 class="shrink-0 text-right text-xs font-semibold tabular-nums text-foreground"
-                                title={item.unitPrice !== null && item.quantity > 1 ? `${formatGil(item.unitPrice)} × ${item.quantity}` : undefined}
+                                title={
+                                  item.unitPrice !== null && item.totalPrice !== null
+                                    ? (includeTax() && item.buySource === 'market' && (item.taxAmount ?? 0) > 0
+                                        ? `${formatGil(item.unitPrice)} × ${item.quantity} + 税 ${formatGil(item.taxAmount!)} = ${formatGil(item.totalPrice)} Gil`
+                                        : item.quantity > 1
+                                          ? `${formatGil(item.unitPrice)} × ${item.quantity}`
+                                          : undefined)
+                                    : undefined
+                                }
                               >
                                 {item.totalPrice !== null ? formatGil(item.totalPrice) : '缺货'}
                               </span>
@@ -2177,6 +2213,21 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
             )}
           </For>
         </div>
+
+        <Show when={includeTax() && props.result.shoppingList.length > 0}>
+          <div
+            data-shopping-tax-note
+            class={
+              'flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] tabular-nums text-muted-foreground ' +
+              (compactSide ? 'px-1' : 'px-3 pt-2 sm:px-1 sm:pt-0')
+            }
+          >
+            <span>板子买入已计入 5% 买家税（NPC 免税）</span>
+            <Show when={props.result.batchTaxTotal > 0}>
+              <span>税额约 {formatGil(props.result.batchTaxTotal)} Gil</span>
+            </Show>
+          </div>
+        </Show>
       </Show>
     </div>
   )
@@ -2196,6 +2247,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
           candidateWorldCount={props.candidateWorldCount ?? 0}
           ready={ready()}
           isMobile={isMobile()}
+          includeTax={includeTax()}
           usedWorldCount={props.fullScopeUsedWorldCount ?? 0}
           rootProduced={props.result.rootProduced}
           rootCrafts={props.result.rootCrafts}
@@ -2251,6 +2303,31 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
         </Checkbox.Control>
         <Checkbox.Label class="cursor-pointer whitespace-nowrap">NPC价</Checkbox.Label>
       </Checkbox>
+
+      <Checkbox
+        checked={includeTax()}
+        onChange={props.onIncludeTaxChange}
+        data-pref-tax
+        title="板子买入计入 5% 买家税，NPC 商店免税"
+        class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-[11px] font-medium text-muted-foreground transition-colors select-none hover:bg-accent/60 hover:text-foreground focus-within:ring-2 focus-within:ring-ring data-[checked]:text-foreground"
+      >
+        <Checkbox.Input aria-label="计入 5% 买家税" />
+        <Checkbox.Control
+          class={
+            'flex size-3.5 shrink-0 items-center justify-center rounded-[3px] border transition-colors ' +
+            (includeTax()
+              ? 'border-primary bg-primary text-primary-foreground'
+              : 'border-muted-foreground/45 bg-background text-transparent')
+          }
+        >
+          <Checkbox.Indicator>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" class="size-2.5" aria-hidden="true">
+              <path d="m5 12 4 4L19 6" />
+            </svg>
+          </Checkbox.Indicator>
+        </Checkbox.Control>
+        <Checkbox.Label class="cursor-pointer whitespace-nowrap">含 5% 税</Checkbox.Label>
+      </Checkbox>
     </div>
   )
 
@@ -2291,7 +2368,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
             type="button"
             data-reset-overrides
             onClick={props.onResetNodeOverrides}
-            title="仅恢复节点的自动最优展开、默认配方与品质，不改变水晶、NPC价和采购范围"
+            title="仅恢复节点的自动最优展开、默认配方与品质，不改变水晶、NPC价、含税和采购范围"
             class="inline-flex h-7 cursor-pointer items-center rounded-md border border-border/70 bg-muted/40 px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             按最优恢复
@@ -2342,7 +2419,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
 
           <div
             data-mobile-toolbar-row
-            class="flex min-w-0 flex-nowrap items-center gap-1.5"
+            class="flex min-w-0 flex-nowrap items-center gap-1"
             role="group"
             aria-label="计价口径与更多操作"
           >
@@ -2353,6 +2430,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                 candidateWorldCount={props.candidateWorldCount ?? 0}
                 ready={ready()}
                 isMobile
+                includeTax={includeTax()}
                 usedWorldCount={props.fullScopeUsedWorldCount ?? 0}
                 rootProduced={props.result.rootProduced}
                 rootCrafts={props.result.rootCrafts}
@@ -2407,6 +2485,31 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                 </Checkbox.Indicator>
               </Checkbox.Control>
               <Checkbox.Label class="cursor-pointer whitespace-nowrap">NPC</Checkbox.Label>
+            </Checkbox>
+
+            <Checkbox
+              checked={includeTax()}
+              onChange={props.onIncludeTaxChange}
+              data-pref-tax
+              title="板子买入计入 5% 买家税，NPC 商店免税"
+              class="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1 text-[11px] font-medium text-muted-foreground transition-colors select-none hover:bg-accent/60 hover:text-foreground focus-within:ring-2 focus-within:ring-ring data-[checked]:text-foreground"
+            >
+              <Checkbox.Input aria-label="计入 5% 买家税" />
+              <Checkbox.Control
+                class={
+                  'flex size-3.5 shrink-0 items-center justify-center rounded-[3px] border transition-colors ' +
+                  (includeTax()
+                    ? 'border-primary bg-primary text-primary-foreground'
+                    : 'border-muted-foreground/45 bg-background text-transparent')
+                }
+              >
+                <Checkbox.Indicator>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" class="size-2.5" aria-hidden="true">
+                    <path d="m5 12 4 4L19 6" />
+                  </svg>
+                </Checkbox.Indicator>
+              </Checkbox.Control>
+              <Checkbox.Label class="cursor-pointer whitespace-nowrap">含税</Checkbox.Label>
             </Checkbox>
 
             <MobileOverflowMenu
@@ -2489,12 +2592,15 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
               const summaryTitle = () => {
                 const prefix = props.hasNodeOverrides ? '当前方案' : '最优自搓'
                 const plus = props.result.batchMissingCount > 0 ? '+' : ''
+                const taxSuffix = includeTax()
+                  ? `（含 5% 买家税${props.result.batchTaxTotal > 0 ? `约 ${formatGil(props.result.batchTaxTotal)} Gil` : ''}，NPC 免税）`
+                  : ''
                 const parts: string[] = isMultiYield()
                   ? [
-                      `${prefix}单件约 ${formatGil(props.result.batchPerUnitCost)}${plus} Gil`,
+                      `${prefix}单件约 ${formatGil(props.result.batchPerUnitCost)}${plus} Gil${taxSuffix}`,
                       `${props.result.rootCrafts} 批产 ${props.result.rootProduced} 件实购合计 ${formatGil(props.result.batchTotalCost)}${plus} Gil`,
                     ]
-                  : [`${prefix}约 ${formatGil(props.result.batchTotalCost)}${plus} Gil`]
+                  : [`${prefix}约 ${formatGil(props.result.batchTotalCost)}${plus} Gil${taxSuffix}`]
                 const surplusNote = intermediateSurplusHint()
                 if (surplusNote) parts.push(surplusNote)
                 return parts.join(' · ')
@@ -2515,6 +2621,14 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
                     <span class="ml-0.5 font-normal text-muted-foreground">
                       {isMultiYield() ? 'Gil/件' : 'Gil'}
                     </span>
+                    <Show when={includeTax()}>
+                      <span
+                        data-crafting-tax-note
+                        class="ml-1 text-[10px] font-normal text-muted-foreground"
+                      >
+                        含5%税
+                      </span>
+                    </Show>
                   </span>
                   <Show when={isMultiYield()}>
                     <span
@@ -2750,6 +2864,7 @@ export function CraftingTreePanel(props: CraftingTreePanelProps) {
         comparison={rootComparison()}
         qualitySuffix={root().canBeHq ? ` ${root().quality.toUpperCase()} ` : ''}
         isScopeFiltered={Boolean(props.allowedWorldIds)}
+        includeTax={includeTax()}
       />
     </Show>
     </>

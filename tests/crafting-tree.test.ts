@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import {
+  applyMarketBuyerTax,
   buildBulkQualityOverrides,
   buildCollapseAllOverrides,
   buildCraftingGraph,
@@ -8,6 +9,8 @@ import {
   collectCraftingPrefetchIds,
   computeCraftingNodeTotalSavings,
   computeCraftingRootComparison,
+  computeMarketBuyerTax,
+  computeNodeDirectBuyTotal,
   CRAFTING_TREE_MAX_DEPTH,
   CRAFTING_TREE_MAX_NODES,
   DEFAULT_SHOPPING_GROUP_BY_WORLD,
@@ -95,7 +98,7 @@ describe('crafting-tree engine', () => {
       makePrice(101, 100),
       makePrice(2, 10),
     ])
-    const res = evaluateCraftingTree(500, prices, { includeCrystals: true }, provider)
+    const res = evaluateCraftingTree(500, prices, { includeCrystals: true, includeTax: false }, provider)
     expect(res.root.evaluatedRecipes).toHaveLength(2)
     expect(res.root.bestRecipe?.recipe.id).toBe(202)
     expect(res.root.craftUnitPrice).toBe(210)
@@ -121,7 +124,7 @@ describe('crafting-tree engine', () => {
       makePrice(1002, 50),
       makePrice(2, 10),
     ])
-    const res = evaluateCraftingTree(1000, prices, { includeCrystals: true }, provider)
+    const res = evaluateCraftingTree(1000, prices, { includeCrystals: true, includeTax: false }, provider)
     // 1002 环边截断为直购（1000=500 + 1002=50 = 550 > 50），因此 1002 选择直购 50
     expect(res.nodes.get(1002)!.decision).toBe('buy')
     // 1001 自搓成本 2*50 = 100 < 400 -> 自搓
@@ -182,7 +185,7 @@ describe('crafting-tree engine', () => {
       makePrice(8, 15),
     ])
 
-    const res = evaluateCraftingTree(1, prices, { targetCount: 1, includeCrystals: true }, provider)
+    const res = evaluateCraftingTree(1, prices, { targetCount: 1, includeCrystals: true, includeTax: false }, provider)
     // 40 单次产 3 成本 2*30+15 = 75 -> 25/个 < 500 -> 自搓
     expect(res.nodes.get(40)!.decision).toBe('craft')
     expect(res.nodes.get(20)!.decision).toBe('craft')
@@ -217,7 +220,7 @@ describe('crafting-tree engine', () => {
       30: [{ id: 3, job: 2, level: 85, yield: 1, ingredients: [[40, 2]] }],
       40: [{ id: 4, job: 6, level: 80, yield: 3, ingredients: [[50, 2], [8, 1]] }],
     })
-    const resSurplus = evaluateCraftingTree(1, prices, { targetCount: 1, includeCrystals: true }, providerSurplus)
+    const resSurplus = evaluateCraftingTree(1, prices, { targetCount: 1, includeCrystals: true, includeTax: false }, providerSurplus)
     const s40 = resSurplus.craftingSteps.find((s) => s.itemId === 40)!
     expect(s40.needed).toBe(4)
     expect(s40.crafts).toBe(2)
@@ -250,7 +253,7 @@ describe('crafting-tree engine', () => {
       // 302 缺货！
     ])
 
-    const res = evaluateCraftingTree(100, prices, {}, provider)
+    const res = evaluateCraftingTree(100, prices, { includeTax: false }, provider)
     // 200 的最优配方应是完整报价的 22（400 Gil），绝不能选残缺低价的 21（10+ Gil）
     expect(res.nodes.get(200)!.bestRecipe?.recipe.id).toBe(22)
     expect(res.nodes.get(200)!.decision).toBe('craft')
@@ -281,8 +284,8 @@ describe('crafting-tree engine', () => {
       makePrice(2, 30),
     ])
 
-    // 开启计入水晶 + 默认开启含 NPC 商店价（不含受限）
-    const resDefault = evaluateCraftingTree(5057, prices, { includeCrystals: true }, provider)
+    // 开启计入水晶 + 默认开启含 NPC 商店价（不含受限），关闭含税验证纯基础逻辑
+    const resDefault = evaluateCraftingTree(5057, prices, { includeCrystals: true, includeTax: false }, provider)
     expect(resDefault.nodes.get(5111)!.buySource).toBe('npc')
     expect(resDefault.nodes.get(5111)!.buyUnitPrice).toBe(18)
     expect(resDefault.nodes.get(5112)!.buySource).toBe('market')
@@ -291,19 +294,19 @@ describe('crafting-tree engine', () => {
     expect(resDefault.shoppingList.find((i) => i.itemId === 5111)?.category).toBe('npc')
 
     // 关闭含 NPC 商店价
-    const resNoNpc = evaluateCraftingTree(5057, prices, { includeCrystals: true, includeNpcShop: false }, provider)
+    const resNoNpc = evaluateCraftingTree(5057, prices, { includeCrystals: true, includeNpcShop: false, includeTax: false }, provider)
     expect(resNoNpc.nodes.get(5111)!.buySource).toBe('market')
     expect(resNoNpc.nodes.get(5111)!.buyUnitPrice).toBe(80)
     expect(resNoNpc.batchTotalCost).toBe(80 * 3 + 120 + 30)
 
     // 开启受限商店
-    const resRestricted = evaluateCraftingTree(5057, prices, { includeCrystals: true, includeRestrictedNpc: true }, provider)
+    const resRestricted = evaluateCraftingTree(5057, prices, { includeCrystals: true, includeRestrictedNpc: true, includeTax: false }, provider)
     expect(resRestricted.nodes.get(5112)!.buySource).toBe('npc')
     expect(resRestricted.nodes.get(5112)!.buyUnitPrice).toBe(50)
 
     // 若把 5111 切为 HQ，NPC 商店不卖 HQ -> 走板子 HQ 价 200
     const overrides = new Map<number, CraftingNodeOverride>([[5111, { quality: 'hq' }]])
-    const resHq = evaluateCraftingTree(5057, prices, { includeCrystals: true, overrides }, provider)
+    const resHq = evaluateCraftingTree(5057, prices, { includeCrystals: true, includeTax: false, overrides }, provider)
     expect(resHq.nodes.get(5111)!.quality).toBe('hq')
     expect(resHq.nodes.get(5111)!.buySource).toBe('market')
     expect(resHq.nodes.get(5111)!.buyUnitPrice).toBe(200)
@@ -327,7 +330,7 @@ describe('crafting-tree engine', () => {
     ])
 
     // 1. 默认不计入水晶（includeCrystals 默认为 false）
-    const noCrystals = evaluateCraftingTree(100, prices, {}, provider)
+    const noCrystals = evaluateCraftingTree(100, prices, { includeTax: false }, provider)
     expect(noCrystals.batchTotalCost).toBe(100) // 2 * 50
     expect(noCrystals.shoppingList.some((i) => i.category === 'crystal')).toBe(false)
     expect(noCrystals.shoppingList.reduce((s, i) => s + (i.totalPrice ?? 0), 0)).toBe(noCrystals.batchTotalCost)
@@ -336,7 +339,7 @@ describe('crafting-tree engine', () => {
     const lockRecipe = evaluateCraftingTree(
       100,
       prices,
-      { includeCrystals: true, overrides: new Map([[200, { recipeId: 22 }]]) },
+      { includeCrystals: true, includeTax: false, overrides: new Map([[200, { recipeId: 22 }]]) },
       provider,
     )
     expect(lockRecipe.nodes.get(200)!.selectedRecipe?.recipe.id).toBe(22)
@@ -347,7 +350,7 @@ describe('crafting-tree engine', () => {
     const lockBuy = evaluateCraftingTree(
       100,
       prices,
-      { includeCrystals: true, overrides: new Map([[200, { mode: 'buy' }]]) },
+      { includeCrystals: true, includeTax: false, overrides: new Map([[200, { mode: 'buy' }]]) },
       provider,
     )
     expect(lockBuy.nodes.get(200)!.decision).toBe('buy')
@@ -358,7 +361,7 @@ describe('crafting-tree engine', () => {
     const disabledNode = evaluateCraftingTree(
       100,
       prices,
-      { includeCrystals: true, overrides: new Map([[200, { disabled: true }]]) },
+      { includeCrystals: true, includeTax: false, overrides: new Map([[200, { disabled: true }]]) },
       provider,
     )
     expect(disabledNode.nodes.get(200)!.effectiveUnitPrice).toBe(0)
@@ -453,7 +456,7 @@ describe('crafting-tree engine', () => {
       makePrice(9003, 100),
     ])
 
-    const res = evaluateCraftingTree(51272, prices, { targetCount: 1 }, provider)
+    const res = evaluateCraftingTree(51272, prices, { targetCount: 1, includeTax: false }, provider)
     const partNode = res.nodes.get(51273)!
     const stoneNode = res.nodes.get(51274)!
 
@@ -467,7 +470,7 @@ describe('crafting-tree engine', () => {
     expect(Math.round(stoneNode.buyUnitPrice! * 7) - Math.round(stoneNode.craftUnitPrice! * 7)).toBe(931)
 
     // yield > 1 分数单价：总省额与四舍五入后的「直购总价 - 估算小计」恒等
-    const fracRes = evaluateCraftingTree(60000, prices, { targetCount: 2 }, provider)
+    const fracRes = evaluateCraftingTree(60000, prices, { targetCount: 2, includeTax: false }, provider)
     const fracRoot = fracRes.root
     for (const qty of [1, 2, 3, 5]) {
       const expected = Math.round(fracRoot.buyUnitPrice! * qty) - Math.round(fracRoot.craftUnitPrice! * qty)
@@ -505,8 +508,8 @@ describe('crafting-tree engine', () => {
       makePrice(4000, 400, { hqPrice: 1_200 }),
     ])
 
-    // 1. DP 默认态：2000 与 2100 自动展开自搓，3000 默认收起直购
-    const resDefault = evaluateCraftingTree(1000, prices, {}, provider)
+    // 1. DP 默认态：2000 与 2100 自动展开自搓，3000 默认收起直购（includeTax=false 校验零回归）
+    const resDefault = evaluateCraftingTree(1000, prices, { includeTax: false }, provider)
     expect(isCraftingNodeExpanded(resDefault.nodes.get(2000))).toBe(true)
     expect(isCraftingNodeExpanded(resDefault.nodes.get(2100))).toBe(true)
     expect(isCraftingNodeExpanded(resDefault.nodes.get(3000))).toBe(false)
@@ -521,7 +524,7 @@ describe('crafting-tree engine', () => {
     const resCollapse2000 = evaluateCraftingTree(
       1000,
       prices,
-      { overrides: new Map([[2000, { mode: getNextToggleCraftMode(resDefault.nodes.get(2000)!) }]]) },
+      { includeTax: false, overrides: new Map([[2000, { mode: getNextToggleCraftMode(resDefault.nodes.get(2000)!) }]]) },
       provider,
     )
     expect(isCraftingNodeExpanded(resCollapse2000.nodes.get(2000))).toBe(false)
@@ -534,7 +537,7 @@ describe('crafting-tree engine', () => {
 
     // 4. 全部收起（深度=1）：所有可制作子节点收起为直购，工序仅剩根节点
     const collapsedOverrides = buildCollapseAllOverrides(resDefault)
-    const resCollapsedAll = evaluateCraftingTree(1000, prices, { overrides: collapsedOverrides }, provider)
+    const resCollapsedAll = evaluateCraftingTree(1000, prices, { includeTax: false, overrides: collapsedOverrides }, provider)
     expect(isCraftingNodeExpanded(resCollapsedAll.nodes.get(2000))).toBe(false)
     expect(isCraftingNodeExpanded(resCollapsedAll.nodes.get(3000))).toBe(false)
     expect(resCollapsedAll.craftingSteps.map((s) => s.itemId)).toEqual([1000])
@@ -542,7 +545,7 @@ describe('crafting-tree engine', () => {
 
     // 5. 优先 HQ 批量切换：3000（即使 HQ 8,000 > 自搓 6,000）锁定直购 HQ，不会意外自动展开
     const hqOverrides = buildBulkQualityOverrides(resDefault, 'hq')
-    const resHq = evaluateCraftingTree(1000, prices, { overrides: hqOverrides }, provider)
+    const resHq = evaluateCraftingTree(1000, prices, { includeTax: false, overrides: hqOverrides }, provider)
     expect(isCraftingNodeExpanded(resHq.nodes.get(3000))).toBe(false)
     expect(resHq.nodes.get(3000)!.quality).toBe('hq')
     expect(resHq.nodes.get(2110)!.quality).toBe('hq')
@@ -552,7 +555,7 @@ describe('crafting-tree engine', () => {
 
     // 切回全 NQ：清除品质覆盖
     const nqOverrides = buildBulkQualityOverrides(resHq, 'nq', hqOverrides)
-    const resBackNq = evaluateCraftingTree(1000, prices, { overrides: nqOverrides }, provider)
+    const resBackNq = evaluateCraftingTree(1000, prices, { includeTax: false, overrides: nqOverrides }, provider)
     expect(resBackNq.nodes.get(3000)!.quality).toBe('nq')
     expect(resBackNq.nodes.get(2110)!.quality).toBe('nq')
     expect(resBackNq.batchTotalCost).toBe(resDefault.batchTotalCost)
@@ -561,7 +564,7 @@ describe('crafting-tree engine', () => {
     const resExcludeParent = evaluateCraftingTree(
       1000,
       prices,
-      { overrides: new Map([[2000, { disabled: true }]]) },
+      { includeTax: false, overrides: new Map([[2000, { disabled: true }]]) },
       provider,
     )
     expect(isCraftingNodeExpanded(resExcludeParent.nodes.get(2000))).toBe(false)
@@ -595,12 +598,12 @@ describe('crafting-tree engine', () => {
       makePrice(14, 100, { nqWorld: 101, worldPrices: { 101: { nq: 100 } } }), // 水晶默认不计入
     ])
 
-    const fullRes = evaluateCraftingTree(9000, prices, {}, provider)
+    const fullRes = evaluateCraftingTree(9000, prices, { includeTax: false }, provider)
     // 默认不计水晶：全区最低 = 20(102) + 10(104) + 10(104) + 10(104) + 25(NPC) = 75
     expect(fullRes.batchTotalCost).toBe(75)
     expect(fullRes.shoppingList.some((i) => i.itemId === 14)).toBe(false)
 
-    const analysis = solveCrossWorldPurchasePlans(fullRes.shoppingList, fullRes.nodes, [101, 102, 103, 104], true)
+    const analysis = solveCrossWorldPurchasePlans(fullRes.shoppingList, fullRes.nodes, [101, 102, 103, 104], true, false)
     expect(analysis.all.totalCost).toBe(75)
     expect(analysis.all.missingCount).toBe(0)
     expect(analysis.all.usedWorldIds.sort((a, b) => a - b)).toEqual([102, 104])
@@ -623,8 +626,8 @@ describe('crafting-tree engine', () => {
       makePrice(1040, 10, { nqWorld: 104, worldPrices: { 101: { nq: 100 }, 102: { nq: 200 }, 103: { nq: 20 }, 104: { nq: 10 }, 105: { nq: 200 } } }),
       makePrice(1050, 80, { nqWorld: 101, worldPrices: { 101: { nq: 80 } } }),
     ])
-    const full4 = evaluateCraftingTree(9000, prices4, {}, provider)
-    const analysis4 = solveCrossWorldPurchasePlans(full4.shoppingList, full4.nodes, [101, 102, 103, 104, 105], true)
+    const full4 = evaluateCraftingTree(9000, prices4, { includeTax: false }, provider)
+    const analysis4 = solveCrossWorldPurchasePlans(full4.shoppingList, full4.nodes, [101, 102, 103, 104, 105], true, false)
     expect(analysis4.all.usedWorldIds.length).toBe(4)
     expect(analysis4.limitPlans.map((p) => p.maxWorlds)).toEqual([3, 2, 1])
     const plan2 = analysis4.limitPlans.find((p) => p.maxWorlds === 2)!
@@ -646,7 +649,7 @@ describe('crafting-tree engine', () => {
       makePrice(8001, 100, { nqWorld: 201, worldPrices: { 201: { nq: 100 } } }), // 202 服无货
       makePrice(8002, 150, { nqWorld: 202, worldPrices: { 202: { nq: 150 } } }),
     ])
-    const resAll = evaluateCraftingTree(8000, fallbackPrices, {}, fallbackProvider)
+    const resAll = evaluateCraftingTree(8000, fallbackPrices, { includeTax: false }, fallbackProvider)
     expect(isCraftingNodeExpanded(resAll.nodes.get(8001))).toBe(false)
     expect(resAll.batchTotalCost).toBe(100)
     expect(resAll.craftingSteps.map((s) => s.itemId)).toEqual([8000])
@@ -654,7 +657,7 @@ describe('crafting-tree engine', () => {
     const resWorld202 = evaluateCraftingTree(
       8000,
       fallbackPrices,
-      { allowedWorldIds: new Set([202]) },
+      { includeTax: false, allowedWorldIds: new Set([202]) },
       fallbackProvider,
     )
     expect(isCraftingNodeExpanded(resWorld202.nodes.get(8001))).toBe(true)
@@ -886,7 +889,7 @@ describe('crafting-tree engine', () => {
       makePrice(7012, 50, { nqWorld: 1043, worldPrices: { 1043: { nq: 50 } } }),
       makePrice(2, 20, { nqWorld: 1043, worldPrices: { 1043: { nq: 20 }, 1045: { nq: 25 } } }),
     ])
-    const res = evaluateCraftingTree(7001, prices, { includeCrystals: true }, provider)
+    const res = evaluateCraftingTree(7001, prices, { includeCrystals: true, includeTax: false }, provider)
     const worlds: Record<number, string> = { 1043: '紫水栈桥', 1045: '摩杜纳' }
 
     // 默认（不传 groupByWorld）：按服务器分组，按小计降序，随后 NPC 商店与未标明服务器/缺货
@@ -906,7 +909,7 @@ describe('crafting-tree engine', () => {
     const singleWorldRes = evaluateCraftingTree(
       7001,
       prices,
-      { includeCrystals: true, allowedWorldIds: new Set([1045]) },
+      { includeCrystals: true, includeTax: false, allowedWorldIds: new Set([1045]) },
       provider,
     )
     const singleWorldGroups = groupCraftingShoppingList(singleWorldRes.shoppingList, {
@@ -957,8 +960,8 @@ describe('crafting-tree engine', () => {
       makePrice(12, 20),
     ])
 
-    // 未显式传 targetCount 时默认按最小 1 批（targetCount = rootYield = 3）评估
-    const res = evaluateCraftingTree(27958, prices, { rootQuality: 'hq' }, provider)
+    // 未显式传 targetCount 时默认按最小 1 批（targetCount = rootYield = 3）评估（includeTax: false 验证基础无税口径）
+    const res = evaluateCraftingTree(27958, prices, { rootQuality: 'hq', includeTax: false }, provider)
     expect(res.rootYield).toBe(3)
     expect(res.targetCount).toBe(3)
     expect(res.rootCrafts).toBe(1)
@@ -983,7 +986,7 @@ describe('crafting-tree engine', () => {
     }
 
     // 即便调用方显式传 targetCount: 1，batchPerUnitCost 与比价仍按 rootProduced=3 对齐，不拿整批 866 比单瓶 505
-    const explicitOne = evaluateCraftingTree(27958, prices, { targetCount: 1, rootQuality: 'hq' }, provider)
+    const explicitOne = evaluateCraftingTree(27958, prices, { targetCount: 1, rootQuality: 'hq', includeTax: false }, provider)
     expect(explicitOne.rootCrafts).toBe(1)
     expect(explicitOne.rootProduced).toBe(3)
     expect(explicitOne.batchPerUnitCost).toBeCloseTo(866 / 3, 6)
@@ -1010,7 +1013,7 @@ describe('crafting-tree engine', () => {
       makePrice(27782, 300),
     ])
 
-    const res = evaluateCraftingTree(27958, prices, { rootQuality: 'hq' }, provider)
+    const res = evaluateCraftingTree(27958, prices, { rootQuality: 'hq', includeTax: false }, provider)
     expect(res.rootYield).toBe(3)
     expect(res.rootProduced).toBe(3)
     expect(res.batchTotalCost).toBe(1800)
@@ -1041,7 +1044,7 @@ describe('crafting-tree engine', () => {
       makePrice(9002, 300),
     ])
 
-    const res = evaluateCraftingTree(26445, prices, {}, provider)
+    const res = evaluateCraftingTree(26445, prices, { includeTax: false }, provider)
     expect(res.rootYield).toBe(1)
     expect(res.rootCrafts).toBe(1)
     expect(res.rootProduced).toBe(1)
@@ -1060,7 +1063,221 @@ describe('crafting-tree engine', () => {
     }
   })
 
-  test('shares a single computeCraftingRootComparison source of truth across web workbench, tab badge, mobile bar, and offline snapshots', () => {
+  test('aligns multi-yield recipe (yield=3) with 5% buyer tax on both market ingredients and 3-unit direct buy while keeping NPC tax-free', () => {
+    // 药水配方 (yield=3)：
+    // - 原料 A (4001): 板子 200 × 2 = 400 -> 含 5% 税 420（税 20）
+    // - 原料 B (4002): NPC 100 vs 板子 98（含税 102）× 3 -> 含税时选 NPC 免税 300；无税时选板子 294
+    // - 成品   (4000): HQ 直购单价 300 -> 3 瓶直购：无税 900（300/瓶），含 5% 税 900 + floor(900*0.05) = 945（315/瓶）
+    const provider = makeProvider(
+      {
+        4000: [{ id: 40, job: 6, level: 90, yield: 3, ingredients: [[4001, 2], [4002, 3]] }],
+      },
+      {
+        4002: { gilShop: { price: 100 } },
+      },
+    )
+    const prices = new Map([
+      makePrice(4000, 260, { hqPrice: 300 }),
+      makePrice(4001, 200),
+      makePrice(4002, 98),
+    ])
+
+    // 1. 默认 includeTax: true
+    const resTax = evaluateCraftingTree(4000, prices, { rootQuality: 'hq' }, provider)
+    expect(resTax.includeTax).toBe(true)
+    expect(resTax.rootYield).toBe(3)
+    expect(resTax.rootProduced).toBe(3)
+    expect(resTax.nodes.get(4002)!.buySource).toBe('npc')
+    expect(resTax.batchTotalCost).toBe(720) // 420 + 300
+    expect(resTax.batchTaxTotal).toBe(20)
+    expect(resTax.batchPerUnitCost).toBe(240)
+
+    const cmpTax = computeCraftingRootComparison(resTax)
+    expect(cmpTax?.kind).toBe('craft-cheaper')
+    if (cmpTax && cmpTax.kind === 'craft-cheaper') {
+      expect(cmpTax.produced).toBe(3)
+      expect(cmpTax.buyBatch).toBe(945) // 300*3 + floor(900*0.05) = 945
+      expect(cmpTax.buyPerUnit).toBe(315)
+      expect(cmpTax.craftBatch).toBe(720)
+      expect(cmpTax.craftPerUnit).toBe(240)
+      expect(cmpTax.diffBatch).toBe(225)
+      expect(cmpTax.diffPerUnit).toBe(75)
+      expect(cmpTax.pct).toBeCloseTo((225 / 945) * 100, 6)
+    }
+
+    const listTextTax = formatShoppingListText(resTax.shoppingList, {
+      title: '测试药水 ×3（1 批）采购清单',
+      getItemName: (id) => `材料${id}`,
+      producedCount: resTax.rootProduced,
+      craftBatches: resTax.rootCrafts,
+      includeTax: true,
+    })
+    expect(listTextTax).toContain('总计：约 720 Gil（1 批产 3 件，折合单件约 240 Gil）（含 5% 买家税）')
+
+    // 2. includeTax: false（零回归）
+    const resNoTax = evaluateCraftingTree(4000, prices, { rootQuality: 'hq', includeTax: false }, provider)
+    expect(resNoTax.includeTax).toBe(false)
+    expect(resNoTax.nodes.get(4002)!.buySource).toBe('market')
+    expect(resNoTax.batchTotalCost).toBe(694) // 400 + 294
+    expect(resNoTax.batchTaxTotal).toBe(0)
+    expect(resNoTax.batchPerUnitCost).toBeCloseTo(694 / 3, 6)
+
+    const cmpNoTax = computeCraftingRootComparison(resNoTax)
+    expect(cmpNoTax?.kind).toBe('craft-cheaper')
+    if (cmpNoTax && cmpNoTax.kind === 'craft-cheaper') {
+      expect(cmpNoTax.buyBatch).toBe(900)
+      expect(cmpNoTax.buyPerUnit).toBe(300)
+      expect(cmpNoTax.diffBatch).toBe(206)
+      expect(cmpNoTax.diffPerUnit).toBeCloseTo(206 / 3, 6)
+      expect(cmpNoTax.pct).toBeCloseTo((206 / 900) * 100, 6)
+    }
+  })
+
+  test('applies 5% FFXIV market buyer tax (floor) by default while keeping NPC tax-free and includeTax=false zero-regression', () => {
+    // 1. 纯税额与含税总额工具函数校验
+    expect(computeMarketBuyerTax(0)).toBe(0)
+    expect(computeMarketBuyerTax(-100)).toBe(0)
+    expect(computeMarketBuyerTax(19)).toBe(0) // floor(0.95) = 0
+    expect(computeMarketBuyerTax(20)).toBe(1) // floor(1.0) = 1
+    expect(computeMarketBuyerTax(95)).toBe(4) // floor(4.75) = 4
+    expect(computeMarketBuyerTax(98)).toBe(4) // floor(4.90) = 4
+    expect(computeMarketBuyerTax(285)).toBe(14) // floor(14.25) = 14
+    expect(applyMarketBuyerTax(98, true)).toBe(102)
+    expect(applyMarketBuyerTax(98, false)).toBe(98)
+    expect(applyMarketBuyerTax(95, true)).toBe(99)
+    expect(applyMarketBuyerTax(96, true)).toBe(100)
+
+    // 2. NPC 免税 vs 板子 5% 税临界点测试：
+    //    - 物品 A (3001): NPC 100 vs 板子 98（含税 102 > 100 -> 含税时选 NPC，不含税时选板子）
+    //    - 物品 B (3002): NPC 100 vs 板子 96（含税 100 == 100 -> 平手优先 NPC）
+    //    - 物品 C (3003): NPC 100 vs 板子 95（含税 99 < 100 -> 无论含不含税均选板子）
+    //    - 物品 D (3004): 纯板子 200 × 3（原价 600，税 30，含税 630）
+    //    - 成品   (3000): 板子直购 2000（含税 2100）
+    const provider = makeProvider(
+      {
+        3000: [
+          {
+            id: 1,
+            job: 1,
+            level: 100,
+            yield: 1,
+            ingredients: [
+              [3001, 2],
+              [3002, 1],
+              [3003, 2],
+              [3004, 3],
+            ],
+          },
+        ],
+      },
+      {
+        3001: { gilShop: { price: 100 } },
+        3002: { gilShop: { price: 100 } },
+        3003: { gilShop: { price: 100 } },
+      },
+    )
+    const prices = new Map([
+      makePrice(3000, 2000, { nqWorld: 1043, worldPrices: { 1043: { nq: 2000 } } }),
+      makePrice(3001, 98, { nqWorld: 1043, worldPrices: { 1043: { nq: 98 }, 1045: { nq: 95 } } }),
+      makePrice(3002, 96, { nqWorld: 1043, worldPrices: { 1043: { nq: 96 }, 1045: { nq: 110 } } }),
+      makePrice(3003, 95, { nqWorld: 1045, worldPrices: { 1043: { nq: 98 }, 1045: { nq: 95 } } }),
+      makePrice(3004, 200, { nqWorld: 1043, worldPrices: { 1043: { nq: 200 }, 1045: { nq: 220 } } }),
+    ])
+
+    // 默认开启 includeTax（true）：3001(98->102) 与 3002(96->100) 选 NPC，3003(95->99) 与 3004(200) 选板子
+    const resTax = evaluateCraftingTree(3000, prices, {}, provider)
+    expect(resTax.includeTax).toBe(true)
+    expect(resTax.nodes.get(3001)!.buySource).toBe('npc')
+    expect(resTax.nodes.get(3001)!.marketUnitPrice).toBe(98) // 保留板面原价
+    expect(resTax.nodes.get(3001)!.buyUnitPrice).toBe(100)
+    expect(resTax.nodes.get(3002)!.buySource).toBe('npc')
+    expect(resTax.nodes.get(3002)!.buyUnitPrice).toBe(100)
+    expect(resTax.nodes.get(3003)!.buySource).toBe('market')
+    expect(resTax.nodes.get(3003)!.marketUnitPrice).toBe(95)
+    expect(resTax.nodes.get(3003)!.buyUnitPrice).toBe(99)
+    expect(resTax.root.marketUnitPrice).toBe(2000)
+    expect(resTax.root.buyUnitPrice).toBe(2100)
+    expect(computeNodeDirectBuyTotal(resTax.root, 1, true)).toBe(2100)
+
+    // 采购清单：单条保留板面原价 unitPrice，小计按 5% 买家税 floor 计算（NPC 免税）
+    // - 3001 (NPC): 100 × 2 = 200, tax = 0
+    // - 3002 (NPC): 100 × 1 = 100, tax = 0
+    // - 3003 (板子): 95 × 2 = 190, tax = floor(190 * 0.05) = 9, total = 199
+    // - 3004 (板子): 200 × 3 = 600, tax = floor(600 * 0.05) = 30, total = 630
+    // 整批总价 = 200 + 100 + 199 + 630 = 1129，总税额 = 39
+    const shop3003 = resTax.shoppingList.find((i) => i.itemId === 3003)!
+    expect(shop3003.unitPrice).toBe(95)
+    expect(shop3003.taxAmount).toBe(9)
+    expect(shop3003.totalPrice).toBe(199)
+    const shop3004 = resTax.shoppingList.find((i) => i.itemId === 3004)!
+    expect(shop3004.unitPrice).toBe(200)
+    expect(shop3004.taxAmount).toBe(30)
+    expect(shop3004.totalPrice).toBe(630)
+    const shop3001 = resTax.shoppingList.find((i) => i.itemId === 3001)!
+    expect(shop3001.buySource).toBe('npc')
+    expect(shop3001.unitPrice).toBe(100)
+    expect(shop3001.taxAmount).toBeUndefined()
+    expect(shop3001.totalPrice).toBe(200)
+
+    expect(resTax.batchTotalCost).toBe(1129)
+    expect(resTax.batchTaxTotal).toBe(39)
+    expect(resTax.root.craftUnitPrice).toBe(1129)
+    expect(resTax.root.savingsPerUnit).toBe(2100 - 1129)
+    expect(computeCraftingNodeTotalSavings(resTax.root, 1, true)).toBe(2100 - 1129)
+
+    // 关闭 includeTax（false）：3001/3002/3003 全选板子且无任何税额
+    const resNoTax = evaluateCraftingTree(3000, prices, { includeTax: false }, provider)
+    expect(resNoTax.includeTax).toBe(false)
+    expect(resNoTax.nodes.get(3001)!.buySource).toBe('market')
+    expect(resNoTax.nodes.get(3002)!.buySource).toBe('market')
+    expect(resNoTax.nodes.get(3003)!.buySource).toBe('market')
+    expect(resNoTax.root.buyUnitPrice).toBe(2000)
+    expect(resNoTax.batchTaxTotal).toBe(0)
+    expect(resNoTax.batchTotalCost).toBe(98 * 2 + 96 + 95 * 2 + 200 * 3) // 1082
+    expect(resNoTax.shoppingList.every((i) => i.taxAmount === undefined)).toBe(true)
+
+    // 3. 跨服采购方案求解同步计入 5% 买家税（NPC 免税）：
+    //    在 1043 单服：3001(98->102>NPC100 -> NPC 200), 3002(96->100==NPC100 -> NPC 100),
+    //                  3003(98->102>NPC100 -> NPC 200), 3004(200×3+30=630) => 单服 1043 总价 1130
+    //    在 1045 单服：3001(95×2+9=199 < NPC 200), 3002(110 -> NPC 100),
+    //                  3003(95×2+9=199 < NPC 200), 3004(220×3+33=693) => 单服 1045 总价 1191
+    //    全区（1043+1045）：3001(1045: 199), 3002(NPC: 100), 3003(1045: 199), 3004(1043: 630) => 全区最低 1128
+    const cwTax = solveCrossWorldPurchasePlans(resTax.shoppingList, resTax.nodes, [1043, 1045], true, true)
+    expect(cwTax.all.totalCost).toBe(1128)
+    expect(cwTax.singleWorlds.find((w) => w.worldIds[0] === 1043)!.totalCost).toBe(1130)
+    expect(cwTax.singleWorlds.find((w) => w.worldIds[0] === 1043)!.deltaFromAll).toBe(2)
+    expect(cwTax.singleWorlds.find((w) => w.worldIds[0] === 1045)!.totalCost).toBe(1191)
+    expect(cwTax.singleWorlds.find((w) => w.worldIds[0] === 1045)!.deltaFromAll).toBe(63)
+
+    // 关闭含税时跨服方案按无税计算
+    const cwNoTax = solveCrossWorldPurchasePlans(resNoTax.shoppingList, resNoTax.nodes, [1043, 1045], true, false)
+    // 全区无税：3001(1045: 190), 3002(1043: 96), 3003(1045: 190), 3004(1043: 600) = 1076
+    expect(cwNoTax.all.totalCost).toBe(1076)
+    // 1043 无税：3001(196)+3002(96)+3003(196)+3004(600) = 1088, delta = 12
+    expect(cwNoTax.singleWorlds.find((w) => w.worldIds[0] === 1043)!.totalCost).toBe(1088)
+    expect(cwNoTax.singleWorlds.find((w) => w.worldIds[0] === 1043)!.deltaFromAll).toBe(12)
+
+    // 4. 复制清单文本：开启含税时标注「含 5% 买家税」，关闭时不标注
+    const textWithTax = formatShoppingListText(resTax.shoppingList, {
+      getItemName: (id) => `物品${id}`,
+      getWorldName: (id) => (id === 1043 ? '紫水栈桥' : '摩杜纳'),
+      groupByWorld: true,
+      includeTax: true,
+    })
+    expect(textWithTax).toContain('含 5% 买家税')
+    expect(textWithTax).toContain('1,129')
+
+    const textNoTax = formatShoppingListText(resNoTax.shoppingList, {
+      getItemName: (id) => `物品${id}`,
+      getWorldName: (id) => (id === 1043 ? '紫水栈桥' : '摩杜纳'),
+      groupByWorld: true,
+      includeTax: false,
+    })
+    expect(textNoTax).not.toContain('含 5% 买家税')
+    expect(textNoTax).toContain('1,082')
+  })
+
+  test('shares a single computeCraftingRootComparison source of truth and exposes tax toggle across web workbench, tab badge, mobile bar, and offline snapshots', () => {
     const panelSrc = readFileSync(
       new URL('../packages/ui/src/item-report/crafting-tree-panel.tsx', import.meta.url),
       'utf-8',
@@ -1077,6 +1294,10 @@ describe('crafting-tree engine', () => {
       new URL('../packages/shared/src/item-report.ts', import.meta.url),
       'utf-8',
     )
+    const mobileSrc = readFileSync(
+      new URL('../packages/ui/src/item-report/crafting-mobile-controls.tsx', import.meta.url),
+      'utf-8',
+    )
 
     // 三处展示层均调用共享纯函数，禁止再各写一套 buyUnit * res.targetCount - res.batchTotalCost
     expect(panelSrc).toContain('computeCraftingRootComparison(props.result)')
@@ -1090,5 +1311,13 @@ describe('crafting-tree engine', () => {
     // 网页控制器与离线快照均不再硬编码 targetCount: 1（由引擎按最小 1 批默认推断）
     expect(relationsSrc).not.toContain('targetCount: 1')
     expect(reportSrc).not.toContain('targetCount: 1')
+
+    // 工具栏含税开关默认开启、与按最优恢复解耦、桌面与移动端均具备
+    expect(relationsSrc).toContain('const [includeTax, setIncludeTax] = createSignal(true)')
+    expect(panelSrc).toContain('data-pref-tax')
+    expect(panelSrc).toContain('板子买入计入 5% 买家税，NPC 商店免税')
+    expect(panelSrc).toContain('data-crafting-tax-note')
+    expect(panelSrc).toContain('data-shopping-tax-note')
+    expect(mobileSrc).toContain('data-mobile-tax-note')
   })
 })

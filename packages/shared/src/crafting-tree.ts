@@ -23,6 +23,27 @@ export const CRAFTING_TREE_MAX_DEPTH = 6
 export const CRAFTING_TREE_MAX_NODES = 200
 export const CRAFTING_PREFETCH_LIMIT = 100
 
+/** FFXIV Patch 5.2+ 市场布告板固定买家税率（5%）；NPC 金币商店免税（0%）。 */
+export const MARKET_BUYER_TAX_RATE = 0.05
+
+/**
+ * 计算市场板子购买的 5% 买家税额：`Math.floor(subtotal * 0.05)`。
+ * 非有限正数金额返回 0。
+ */
+export function computeMarketBuyerTax(subtotal: number): number {
+  if (!Number.isFinite(subtotal) || subtotal <= 0) return 0
+  return Math.floor(subtotal * MARKET_BUYER_TAX_RATE)
+}
+
+/**
+ * 计算市场板子买入含 5% 买家税的实际支付总额：`subtotal + Math.floor(subtotal * 0.05)`。
+ * 关闭含税（`includeTax = false`）时原样返回 `subtotal`。
+ */
+export function applyMarketBuyerTax(subtotal: number, includeTax = true): number {
+  if (!includeTax || !Number.isFinite(subtotal) || subtotal <= 0) return subtotal
+  return subtotal + computeMarketBuyerTax(subtotal)
+}
+
 /** 8 个能工巧匠职业的 1 字简称，供同构配方行内职业胶囊展示 */
 export const CRAFT_JOB_SHORT_NAMES: readonly string[] = [
   '刻',
@@ -121,6 +142,8 @@ export interface CraftingTreeOptions {
   includeCrystals?: boolean
   /** 是否对比无限制 NPC 金币商店价，默认 true */
   includeNpcShop?: boolean
+  /** 是否计入市场板子 5% 买家税（NPC 商店免税），默认 true */
+  includeTax?: boolean
   /** 是否也包含受限 NPC 商店（房屋/部族/任务解锁），默认 false */
   includeRestrictedNpc?: boolean
   /** 按 itemId 覆盖的节点决策/配方/品质/排除状态（全局一致） */
@@ -205,8 +228,12 @@ export interface CraftingShoppingItem {
   category: CraftingShoppingCategory
   quantity: number
   quality: MarketQuality
+  /** 板面挂单原单价（或 NPC 单价），便于对照游戏内市场布告板 */
   unitPrice: number | null
+  /** 该项实付小计（开启含税且走板子时计入 5% 买家税，NPC 免税） */
   totalPrice: number | null
+  /** 该项计入的 5% 买家税额（仅开启含税且产生税额时写入） */
+  taxAmount?: number
   buySource: CraftingBuySource
   worldId?: number
   npcRestricted?: boolean
@@ -257,8 +284,12 @@ export interface CraftingTreeResult {
   craftingSteps: readonly CraftingStep[]
   /** 因 yield > 1 产生的余料清单 */
   surplusItems: readonly CraftingSurplusItem[]
-  /** 实际整批采购总价（所有需购材料的真实花费） */
+  /** 实际整批采购总价（所有需购材料的真实花费；开启含税时板子项已含 5% 买家税） */
   batchTotalCost: number
+  /** 实际整批采购中包含的 5% 买家税总额（未开启含税或全部走 NPC 时为 0） */
+  batchTaxTotal: number
+  /** 本次评估是否计入 5% 买家税 */
+  includeTax: boolean
   /** 实际整批采购折合单件成本 = batchTotalCost / rootProduced */
   batchPerUnitCost: number
   /** 采购清单中缺货/无报价的条目数 */
@@ -670,6 +701,7 @@ function resolveDirectBuy(
   provider: CraftingDataProvider,
   includeNpcShop: boolean,
   includeRestrictedNpc: boolean,
+  includeTax: boolean,
   rootItemId: number,
   rootMarketPriceOverride?: { nq?: number | null; hq?: number | null },
   allowedWorldIds?: ReadonlySet<number>,
@@ -710,22 +742,25 @@ function resolveDirectBuy(
     (!npcRestricted || includeRestrictedNpc)
   const npcUnitPrice = npcEligible ? rawNpcPrice : null
 
+  const effectiveMarketUnitPrice =
+    marketUnitPrice !== null ? applyMarketBuyerTax(marketUnitPrice, includeTax) : null
+
   let buyUnitPrice: number | null = null
   let buySource: CraftingBuySource = 'none'
 
-  if (marketUnitPrice !== null && npcUnitPrice !== null) {
-    if (npcUnitPrice <= marketUnitPrice) {
+  if (effectiveMarketUnitPrice !== null && npcUnitPrice !== null) {
+    if (npcUnitPrice <= effectiveMarketUnitPrice) {
       buyUnitPrice = npcUnitPrice
       buySource = 'npc'
     } else {
-      buyUnitPrice = marketUnitPrice
+      buyUnitPrice = effectiveMarketUnitPrice
       buySource = 'market'
     }
   } else if (npcUnitPrice !== null) {
     buyUnitPrice = npcUnitPrice
     buySource = 'npc'
-  } else if (marketUnitPrice !== null) {
-    buyUnitPrice = marketUnitPrice
+  } else if (effectiveMarketUnitPrice !== null) {
+    buyUnitPrice = effectiveMarketUnitPrice
     buySource = 'market'
   }
 
@@ -757,6 +792,7 @@ export function evaluateCraftingTree(
   const rootQuality = options.rootQuality ?? 'nq'
   const includeCrystals = options.includeCrystals === true
   const includeNpcShop = options.includeNpcShop !== false
+  const includeTax = options.includeTax !== false
   const includeRestrictedNpc = options.includeRestrictedNpc === true
   const overrides = options.overrides
   const allowedWorldIds = options.allowedWorldIds
@@ -795,6 +831,7 @@ export function evaluateCraftingTree(
       provider,
       includeNpcShop,
       includeRestrictedNpc,
+      includeTax,
       rootItemId,
       options.rootMarketPriceOverride,
       allowedWorldIds,
@@ -847,12 +884,19 @@ export function evaluateCraftingTree(
               provider,
               includeNpcShop,
               includeRestrictedNpc,
+              includeTax,
               rootItemId,
               options.rootMarketPriceOverride,
               allowedWorldIds,
             )
             const unitCost = ready ? cycleBuy.buyUnitPrice : null
-            const subtotalCost = unitCost !== null ? unitCost * edge.quantity : null
+            const subtotalCost = !ready
+              ? null
+              : cycleBuy.buySource === 'market' && cycleBuy.marketUnitPrice !== null
+                ? applyMarketBuyerTax(cycleBuy.marketUnitPrice * edge.quantity, includeTax)
+                : unitCost !== null
+                  ? unitCost * edge.quantity
+                  : null
             const edgeMissing = ready && unitCost === null ? 1 : 0
             if (subtotalCost !== null) craftTotal += subtotalCost
             missingCount += edgeMissing
@@ -874,7 +918,13 @@ export function evaluateCraftingTree(
           const child = childResult.node
 
           const unitCost = ready ? child.effectiveUnitPrice : null
-          const subtotalCost = unitCost !== null ? unitCost * edge.quantity : null
+          const subtotalCost = !ready
+            ? null
+            : child.decision === 'buy' && child.buySource === 'market' && child.marketUnitPrice !== null
+              ? applyMarketBuyerTax(child.marketUnitPrice * edge.quantity, includeTax)
+              : unitCost !== null
+                ? unitCost * edge.quantity
+                : null
           const edgeMissing = ready ? child.effectiveMissingCount : 0
           if (subtotalCost !== null) craftTotal += subtotalCost
           missingCount += edgeMissing
@@ -1167,6 +1217,7 @@ export function evaluateCraftingTree(
   // 汇总总采购清单（按 市场板子 / NPC 商店 / 水晶 分组去重）
   const shoppingList: CraftingShoppingItem[] = []
   let batchTotalCost = 0
+  let batchTaxTotal = 0
   let batchMissingCount = 0
 
   for (const [itemId, quantity] of buyDemand) {
@@ -1178,6 +1229,8 @@ export function evaluateCraftingTree(
 
     const buyInfo = node
       ? {
+          marketUnitPrice: node.marketUnitPrice,
+          npcUnitPrice: node.npcUnitPrice,
           buyUnitPrice: node.buyUnitPrice,
           buySource: node.buySource,
           marketWorldId: node.marketWorldId,
@@ -1190,15 +1243,28 @@ export function evaluateCraftingTree(
           provider,
           includeNpcShop,
           includeRestrictedNpc,
+          includeTax,
           rootItemId,
           options.rootMarketPriceOverride,
           allowedWorldIds,
         )
 
-    const unitPrice = buyInfo.buyUnitPrice
-    const totalPrice = unitPrice !== null ? unitPrice * quantity : null
+    // 单条原料展示保留板面原价（或 NPC 单价）；板子项小计按 FFXIV 规则计入 5% 买家税（NPC 免税）
+    const unitPrice =
+      buyInfo.buySource === 'market'
+        ? buyInfo.marketUnitPrice
+        : buyInfo.buySource === 'npc'
+          ? buyInfo.npcUnitPrice
+          : null
+    const baseTotal = unitPrice !== null ? unitPrice * quantity : null
+    const taxAmount =
+      baseTotal !== null && buyInfo.buySource === 'market' && includeTax
+        ? computeMarketBuyerTax(baseTotal)
+        : 0
+    const totalPrice = baseTotal !== null ? baseTotal + taxAmount : null
     if (totalPrice !== null) {
       batchTotalCost += totalPrice
+      batchTaxTotal += taxAmount
     } else if (ready) {
       batchMissingCount++
     }
@@ -1216,6 +1282,7 @@ export function evaluateCraftingTree(
       quality,
       unitPrice,
       totalPrice,
+      ...(taxAmount > 0 ? { taxAmount } : {}),
       buySource: buyInfo.buySource,
       worldId: buyInfo.buySource === 'market' ? buyInfo.marketWorldId : undefined,
       npcRestricted: buyInfo.buySource === 'npc' ? buyInfo.npcRestricted : undefined,
@@ -1265,6 +1332,8 @@ export function evaluateCraftingTree(
     craftingSteps,
     surplusItems,
     batchTotalCost,
+    batchTaxTotal,
+    includeTax,
     batchPerUnitCost,
     batchMissingCount,
     theoreticalUnitCost,
@@ -1273,28 +1342,52 @@ export function evaluateCraftingTree(
 }
 
 /**
+ * 计算单个节点直购 `quantity` 件的实际支付总额：
+ * 走市场板子且开启含税时按 `applyMarketBuyerTax(marketUnitPrice * quantity, includeTax)` 计税；NPC 免税。
+ */
+export function computeNodeDirectBuyTotal(
+  node: Pick<EvaluatedCraftingNode, 'buySource' | 'marketUnitPrice' | 'buyUnitPrice'>,
+  quantity: number,
+  includeTax = true,
+): number | null {
+  if (!Number.isFinite(quantity) || quantity <= 0) return null
+  if (node.buySource === 'market' && node.marketUnitPrice !== null) {
+    return applyMarketBuyerTax(node.marketUnitPrice * quantity, includeTax)
+  }
+  return node.buyUnitPrice !== null ? node.buyUnitPrice * quantity : null
+}
+
+/**
  * 顶层自搓与直购比价纯函数（全应用唯一口径，供工作台顶栏、移动端吸底栏、Tab 徽标、离线截图共用）：
  * - 按根实际产出件数 `rootProduced` 对齐直购总价与实购总价，确保单件口径与整批口径的省/贵百分比恒等；
- * - 对 `yield > 1` 配方，主比较为单件实购成本 `batchPerUnitCost = batchTotalCost / rootProduced` vs 直购单价 `buyUnitPrice`。
+ * - 开启含税时，直购成品走市场板子同步计入 5% 买家税（NPC 免税），与自搓原料实购含税口径一致；
+ * - 对 `yield > 1` 配方，主比较为单件实购成本 `batchPerUnitCost = batchTotalCost / rootProduced` vs 折合单件直购价 `buyPerUnit`。
  */
 export function computeCraftingRootComparison(
   res: Pick<
     CraftingTreeResult,
     'ready' | 'root' | 'rootProduced' | 'batchTotalCost' | 'batchPerUnitCost' | 'batchMissingCount'
-  >,
+  > &
+    Partial<Pick<CraftingTreeResult, 'includeTax'>>,
 ): CraftingRootComparison | null {
   if (!res.ready || !res.root.selectedRecipe) return null
   const produced = Math.max(1, res.rootProduced)
   const craftBatch = res.batchTotalCost
   const craftPerUnit = res.batchPerUnitCost
   const missing = res.batchMissingCount
-  const buyPerUnit = res.root.buyUnitPrice
 
-  if (buyPerUnit === null || buyPerUnit <= 0) {
+  const buyBatch =
+    res.includeTax !== undefined
+      ? computeNodeDirectBuyTotal(res.root, produced, res.includeTax)
+      : res.root.buyUnitPrice !== null && res.root.buyUnitPrice > 0
+        ? res.root.buyUnitPrice * produced
+        : null
+
+  if (buyBatch === null || buyBatch <= 0) {
     return { kind: 'no-buy', craftBatch, craftPerUnit, produced, missing }
   }
 
-  const buyBatch = buyPerUnit * produced
+  const buyPerUnit = buyBatch / produced
   if (missing > 0) {
     return { kind: 'incomplete', craftBatch, craftPerUnit, buyPerUnit, buyBatch, produced, missing }
   }
@@ -1325,17 +1418,23 @@ export function computeCraftingRootComparison(
 
 /**
  * 计算单个树节点在当前需求数量下的自搓总省额（与同行「直购总价」及「估算小计」保持同一数量口径）。
- * 返回值按 `Math.round(buyUnitPrice * quantity) - Math.round(craftUnitPrice * quantity)` 对齐，
+ * 返回值按 `Math.round(buyTotal) - Math.round(craftUnitPrice * quantity)` 对齐，
  * 避免 `yield > 1` 摊薄单价小数导致的 1 Gil 展示偏差；无直购价或配方含缺货项时返回 null。
  */
 export function computeCraftingNodeTotalSavings(
-  node: Pick<EvaluatedCraftingNode, 'buyUnitPrice' | 'craftUnitPrice' | 'craftMissingCount' | 'savingsPerUnit'>,
+  node: Pick<EvaluatedCraftingNode, 'buyUnitPrice' | 'craftUnitPrice' | 'craftMissingCount' | 'savingsPerUnit'> &
+    Partial<Pick<EvaluatedCraftingNode, 'buySource' | 'marketUnitPrice'>>,
   quantity: number,
+  includeTax?: boolean,
 ): number | null {
   if (!Number.isFinite(quantity) || quantity <= 0) return null
   if (node.savingsPerUnit === null || node.craftMissingCount > 0) return null
   if (node.buyUnitPrice !== null && node.craftUnitPrice !== null) {
-    return Math.round(node.buyUnitPrice * quantity) - Math.round(node.craftUnitPrice * quantity)
+    const buyTotal =
+      includeTax !== undefined && node.buySource === 'market' && node.marketUnitPrice != null
+        ? applyMarketBuyerTax(node.marketUnitPrice * quantity, includeTax)
+        : node.buyUnitPrice * quantity
+    return Math.round(buyTotal) - Math.round(node.craftUnitPrice * quantity)
   }
   return Math.round(node.savingsPerUnit * quantity)
 }
@@ -1502,6 +1601,7 @@ function buildLeafPricingRows(
 function evaluateWorldSet(
   rows: readonly LeafPricingRow[],
   worldIds: readonly number[],
+  includeTax: boolean,
 ): {
   totalCost: number
   coveredCount: number
@@ -1514,30 +1614,35 @@ function evaluateWorldSet(
   const worldSpend = new Map<number, number>()
 
   for (const row of rows) {
-    let bestPrice: number | null = row.npcUnit
+    let bestLineTotal: number | null = row.npcUnit !== null ? row.npcUnit * row.quantity : null
+    let bestRawPrice: number | null = null
     let bestWorldId: number | null = null
 
     for (const wid of worldIds) {
       const p = row.worldPrices.get(wid)
       if (p === undefined) continue
+      const marketLineTotal = applyMarketBuyerTax(p * row.quantity, includeTax)
       const betterTie =
-        p === bestPrice &&
+        marketLineTotal === bestLineTotal &&
         bestWorldId !== null &&
-        (wid === row.preferredWorldId || (bestWorldId !== row.preferredWorldId && wid < bestWorldId))
-      if (bestPrice === null || p < bestPrice || betterTie) {
-        bestPrice = p
+        (bestRawPrice === null ||
+          p < bestRawPrice ||
+          (p === bestRawPrice &&
+            (wid === row.preferredWorldId || (bestWorldId !== row.preferredWorldId && wid < bestWorldId))))
+      if (bestLineTotal === null || marketLineTotal < bestLineTotal || betterTie) {
+        bestLineTotal = marketLineTotal
+        bestRawPrice = p
         bestWorldId = wid
       }
     }
 
-    if (bestPrice === null) {
+    if (bestLineTotal === null) {
       missingCount++
     } else {
       coveredCount++
-      const lineTotal = bestPrice * row.quantity
-      totalCost += lineTotal
+      totalCost += bestLineTotal
       if (bestWorldId !== null) {
-        worldSpend.set(bestWorldId, (worldSpend.get(bestWorldId) ?? 0) + lineTotal)
+        worldSpend.set(bestWorldId, (worldSpend.get(bestWorldId) ?? 0) + bestLineTotal)
       }
     }
   }
@@ -1562,6 +1667,7 @@ function solveBestKWorlds(
   activeCandidateWorlds: readonly number[],
   k: number,
   seedWorldId: number,
+  includeTax: boolean,
 ): {
   totalCost: number
   coveredCount: number
@@ -1569,7 +1675,7 @@ function solveBestKWorlds(
   usedWorldIds: number[]
 } {
   const selected: number[] = [seedWorldId]
-  let current = evaluateWorldSet(rows, selected)
+  let current = evaluateWorldSet(rows, selected, includeTax)
 
   // Phase 1: 覆盖数优先 + 边际省钱最大贪心扩张
   while (selected.length < k) {
@@ -1577,7 +1683,7 @@ function solveBestKWorlds(
     let bestEval = current
     for (const wid of activeCandidateWorlds) {
       if (selected.includes(wid)) continue
-      const candidateEval = evaluateWorldSet(rows, [...selected, wid])
+      const candidateEval = evaluateWorldSet(rows, [...selected, wid], includeTax)
       if (isBetterEval(candidateEval, bestEval)) {
         bestEval = candidateEval
         bestCand = wid
@@ -1598,7 +1704,7 @@ function solveBestKWorlds(
         if (selected.includes(wid)) continue
         const trial = selected.slice()
         trial[i] = wid
-        const trialEval = evaluateWorldSet(rows, trial)
+        const trialEval = evaluateWorldSet(rows, trial, includeTax)
         if (isBetterEval(trialEval, bestSwapEval)) {
           bestSwapEval = trialEval
           bestSwapWorld = wid
@@ -1627,6 +1733,7 @@ export function solveCrossWorldPurchasePlans(
   nodes: ReadonlyMap<number, EvaluatedCraftingNode>,
   candidateWorldIds: readonly number[],
   includeNpcShop = true,
+  includeTax = true,
 ): CrossWorldPurchaseAnalysis {
   const uniqueCandidates = Array.from(new Set(candidateWorldIds.filter((id) => Number.isSafeInteger(id) && id > 0)))
   const candidateSet = new Set<number>(uniqueCandidates)
@@ -1640,7 +1747,7 @@ export function solveCrossWorldPurchasePlans(
     uniqueCandidates.push(...Array.from(discovered).sort((a, b) => a - b))
   }
 
-  const allEval = evaluateWorldSet(rows, uniqueCandidates)
+  const allEval = evaluateWorldSet(rows, uniqueCandidates, includeTax)
   const allPlan: CrossWorldPlanSummary = {
     id: 'all',
     kind: 'all',
@@ -1663,7 +1770,7 @@ export function solveCrossWorldPurchasePlans(
 
   const singleWorlds: CrossWorldPlanSummary[] = uniqueCandidates
     .map((wid) => {
-      const ev = evaluateWorldSet(rows, [wid])
+      const ev = evaluateWorldSet(rows, [wid], includeTax)
       const { deltaFromAll, isSameAsAll } = makeDelta(ev)
       return {
         id: `world:${wid}`,
@@ -1689,7 +1796,7 @@ export function solveCrossWorldPurchasePlans(
 
   if (fullWorldCount > 3 && activeWorlds.length > 0 && singleWorlds.length > 0) {
     const seed = singleWorlds[0]!.worldIds[0]!
-    const ev3 = solveBestKWorlds(rows, activeWorlds, 3, seed)
+    const ev3 = solveBestKWorlds(rows, activeWorlds, 3, seed, includeTax)
     const { deltaFromAll, isSameAsAll } = makeDelta(ev3)
     const ids = ev3.usedWorldIds.length ? ev3.usedWorldIds : [seed]
     limitPlans.push({
@@ -1708,7 +1815,7 @@ export function solveCrossWorldPurchasePlans(
 
   if (fullWorldCount > 2 && activeWorlds.length > 0 && singleWorlds.length > 0) {
     const seed = singleWorlds[0]!.worldIds[0]!
-    const ev2 = solveBestKWorlds(rows, activeWorlds, 2, seed)
+    const ev2 = solveBestKWorlds(rows, activeWorlds, 2, seed, includeTax)
     const { deltaFromAll, isSameAsAll } = makeDelta(ev2)
     const ids = ev2.usedWorldIds.length ? ev2.usedWorldIds : [seed]
     limitPlans.push({
@@ -1838,6 +1945,8 @@ export interface FormatShoppingListOptions {
   getDcName?: (worldId: number) => string | null
   /** 按服务器分组输出，方便跨服扫货 */
   groupByWorld?: boolean
+  /** 是否在总计行标注含 5% 买家税（关闭时不显示） */
+  includeTax?: boolean
   title?: string
   /** 根配方实际产出总件数（> 1 时在总计行注明产出件数与折合单件价） */
   producedCount?: number
@@ -1947,7 +2056,11 @@ export function formatShoppingListText(
     produced > 1
       ? `（${batches > 0 ? `${batches} 批` : ''}产 ${produced} 件，折合单件约 ${formatPlainGil(grandTotal / produced)}${missing > 0 ? '+' : ''} Gil）`
       : ''
-  lines.push(`\n总计：约 ${formatPlainGil(grandTotal)}${missing > 0 ? '+' : ''} Gil${producedPart}${missing > 0 ? `（另有 ${missing} 项暂无报价）` : ''}`)
+  const notes: string[] = []
+  if (options.includeTax) notes.push('含 5% 买家税')
+  if (missing > 0) notes.push(`另有 ${missing} 项暂无报价`)
+  const noteSuffix = notes.length ? `（${notes.join('，')}）` : ''
+  lines.push(`\n总计：约 ${formatPlainGil(grandTotal)}${missing > 0 ? '+' : ''} Gil${producedPart}${noteSuffix}`)
 
   return lines.join('\n').trim()
 }

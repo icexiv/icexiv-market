@@ -302,6 +302,7 @@ export interface PurchaseScopePickerProps {
   candidateWorldCount: number
   ready: boolean
   isMobile: boolean
+  includeTax?: boolean
   /** 仅打开或需要展示涉及服数时提供求解结果 */
   usedWorldCount: number
   /** 根配方实际产出总件数（> 1 时在弹窗副标题注明按整批实购估算） */
@@ -370,7 +371,7 @@ export function PurchaseScopePicker(props: PurchaseScopePickerProps) {
   }
 
   const triggerClass = () =>
-    'inline-flex h-7 max-w-44 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px] font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:max-w-none ' +
+    'inline-flex h-7 max-w-36 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px] font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:max-w-none ' +
     (isFiltered()
       ? 'border-foreground/25 bg-secondary text-foreground hover:bg-accent'
       : 'border-border bg-background text-foreground hover:bg-accent')
@@ -422,7 +423,7 @@ export function PurchaseScopePicker(props: PurchaseScopePickerProps) {
                     采购范围与跨服方案
                   </Popover.Title>
                   <p class="text-[10px] text-muted-foreground">
-                    基于已加载的 {props.candidateWorldCount} 服挂单{batchSubtitleNote()}估算
+                    基于已加载的 {props.candidateWorldCount} 服挂单{batchSubtitleNote()}估算{props.includeTax ? '（含 5% 买家税）' : ''}
                   </p>
                 </div>
                 <span class="shrink-0 text-[10px] text-muted-foreground">
@@ -473,7 +474,7 @@ export function PurchaseScopePicker(props: PurchaseScopePickerProps) {
                     采购范围与跨服方案
                   </Dialog.Title>
                   <Dialog.Description class="text-[11px] text-muted-foreground">
-                    基于已加载的 {props.candidateWorldCount} 服挂单{batchSubtitleNote()}对比，零额外请求
+                    基于已加载的 {props.candidateWorldCount} 服挂单{batchSubtitleNote()}对比{props.includeTax ? '（含 5% 买家税）' : '，零额外请求'}
                   </Dialog.Description>
                 </div>
                 <Dialog.CloseButton

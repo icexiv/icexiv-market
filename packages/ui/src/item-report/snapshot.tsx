@@ -158,7 +158,7 @@ function CraftingReportSnapshotBody(props: {
                       <span data-crafting-step-total>· 共 {props.result.craftingSteps.length} 步</span>
                     </Show>
                     <span class="text-muted-foreground/75">
-                      · {crafting().includeCrystals ? '含水晶' : '不含水晶'} · {crafting().includeNpcShop ? '含 NPC 价' : '仅板子'}
+                      · {crafting().includeCrystals ? '含水晶' : '不含水晶'} · {crafting().includeNpcShop ? '含 NPC 价' : '仅板子'}{crafting().includeTax ? ' · 含 5% 买家税' : ''}
                     </span>
                   </div>
                 </div>
@@ -258,6 +258,7 @@ function CraftingReportSnapshotBody(props: {
               resolveItemIconUrl={resolveItemIconUrl}
               includeCrystals={crafting().includeCrystals}
               includeNpcShop={crafting().includeNpcShop}
+              includeTax={crafting().includeTax}
             />
           </Card>
         </div>
